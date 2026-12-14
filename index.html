@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800;900&family=Manjari:wght@400;700&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Bulletproof Standalone CSS -->
-  <link rel="stylesheet" href="./css/style.css?v=28">
+  <link rel="stylesheet" href="./css/style.css?v=29">
 </head>
 <body>
   <div id="app">
@@ -2239,11 +2239,11 @@
         <div id="po-handover-collect-wrap" class="hidden" style="margin-bottom: 14px;">
           <label class="input-label">Collect Payment Mode on Handover *</label>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-            <button type="button" class="pay-mode-card cash active" id="btn-po-collect-cash" style="min-height: 46px; padding: 8px 12px;">
-              <span>💵 Cash</span>
+            <button type="button" class="pay-mode-card po-collect-btn cash active" id="btn-po-collect-cash">
+              <span class="po-collect-label">💵 Cash</span>
             </button>
-            <button type="button" class="pay-mode-card upi" id="btn-po-collect-upi" style="min-height: 46px; padding: 8px 12px;">
-              <span>📱 UPI / GPay</span>
+            <button type="button" class="pay-mode-card po-collect-btn upi" id="btn-po-collect-upi">
+              <span class="po-collect-label">📱 UPI / GPay</span>
             </button>
           </div>
         </div>
@@ -2261,9 +2261,6 @@
           <button type="button" id="btn-confirm-preorder-handover" class="btn-complete-sale press-effect" style="height: 48px; background: linear-gradient(135deg, #F59E0B, #D97706); font-weight: 800; font-size: 0.96rem;">
             ✓ Confirm 1-Tap Handover
           </button>
-        </div>
-      </div>
-    </div>
         </div>
       </div>
     </div>
@@ -2553,7 +2550,7 @@
   <script src="./js/firebase-config.js?v=26"></script>
   <script src="./js/qrcode.js?v=20"></script>
   <script src="./js/seed.js?v=20"></script>
-  <script src="./js/store.js?v=28"></script>
-  <script src="./js/app.js?v=28"></script>
+  <script src="./js/store.js?v=29"></script>
+  <script src="./js/app.js?v=29"></script>
 </body>
 </html>

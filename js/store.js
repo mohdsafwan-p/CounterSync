@@ -1395,6 +1395,19 @@ class CounterSyncStore {
   }
 
   // --- Public WhatsApp Pre-Order Booking ---
+  getSortedPreOrders(event) {
+    if (!event || !Array.isArray(event.preOrders)) return [];
+    return event.preOrders
+      .map((p, idx) => ({ p, idx }))
+      .sort((a, b) => {
+        const tsA = Date.parse(a.p.createdAt || a.p.timestamp || a.p.fulfilledAt || "") || 0;
+        const tsB = Date.parse(b.p.createdAt || b.p.timestamp || b.p.fulfilledAt || "") || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return a.idx - b.idx;
+      })
+      .map(item => item.p);
+  }
+
   generatePreOrderToken(eventKey, existingPreOrders = []) {
     const cleanKey = String(eventKey || "EVT").toUpperCase().replace(/[^A-Z0-9]/g, "");
     const prefix = (cleanKey.replace(/[0-9]/g, "").slice(0, 3) || cleanKey.slice(0, 3) || "EVT").padEnd(3, "X");
@@ -1860,7 +1873,7 @@ class CounterSyncStore {
     const esc = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
 
     let txns = event.transactions || [];
-    let preOrders = event.preOrders || [];
+    let preOrders = this.getSortedPreOrders(event);
     const isSingleDay = filterDate && filterDate !== "ALL";
     const targetDate = isSingleDay
       ? (filterDate === "TODAY" ? new Date().toISOString().slice(0, 10) : filterDate)

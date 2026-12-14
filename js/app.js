@@ -2597,11 +2597,14 @@
     const query = (searchInput ? searchInput.value : '').toLowerCase().trim();
 
     container.innerHTML = '';
-    const list = (event.preOrders || []).filter(p => {
+    const sortedOrders = typeof CS_Store.getSortedPreOrders === 'function'
+      ? CS_Store.getSortedPreOrders(event)
+      : (event.preOrders || []);
+    const list = sortedOrders.filter(p => {
       if (!query) return true;
-      return p.token.toLowerCase().includes(query) ||
-             p.buyerName.toLowerCase().includes(query) ||
-             p.phone.includes(query);
+      return (p.token || '').toLowerCase().includes(query) ||
+             (p.buyerName || '').toLowerCase().includes(query) ||
+             (p.phone || '').includes(query);
     });
 
     if (list.length === 0) {
@@ -2705,11 +2708,13 @@
         }
       );
       if (statusEl) statusEl.textContent = '📷 Camera active — Hold QR pass inside the frame';
+      return true;
     } catch (err) {
       console.warn('[CounterSync QR] Camera start failed:', err);
       if (statusEl) {
         statusEl.textContent = 'Camera access denied or unavailable. Switch camera or enter Token ID manually below.';
       }
+      return false;
     }
   }
 
@@ -2733,6 +2738,26 @@
       return;
     }
 
+    const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '')
+      || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches && window.innerWidth <= 900);
+
+    if (isMobileDevice) {
+      // Mobile: always hide camera-switch dropdown and directly open rear/back camera
+      if (camWrap) camWrap.classList.add('hidden');
+      const started = await startQrCameraStream({ facingMode: 'environment' });
+      if (!started) {
+        try {
+          const cameras = await Html5Qrcode.getCameras();
+          if (cameras && cameras.length > 0) {
+            const backCam = cameras.find(c => /back|rear|environment/i.test(c.label || '')) || cameras[cameras.length - 1];
+            await startQrCameraStream(backCam.id);
+          }
+        } catch (e2) {}
+      }
+      return;
+    }
+
+    // Desktop / Laptop widescreen: initialize built-in or connected webcam
     try {
       const cameras = await Html5Qrcode.getCameras();
       if (cameras && cameras.length > 0) {
@@ -2741,7 +2766,7 @@
           cameras.forEach((cam, idx) => {
             const opt = document.createElement('option');
             opt.value = cam.id;
-            opt.textContent = cam.label || `Camera ${idx + 1}`;
+            opt.textContent = cam.label || `Webcam ${idx + 1}`;
             camSelect.appendChild(opt);
           });
           if (cameras.length > 1 && camWrap) {
@@ -2752,24 +2777,15 @@
               startQrCameraStream(camSelect.value);
             }
           };
+          camSelect.value = cameras[0].id;
         }
-
-        const backCam = cameras.find(c => /back|rear|environment/i.test(c.label || ''));
-        if (backCam) {
-          if (camSelect) camSelect.value = backCam.id;
-          await startQrCameraStream(backCam.id);
-        } else if (cameras.length === 1) {
-          if (camSelect) camSelect.value = cameras[0].id;
-          await startQrCameraStream(cameras[0].id);
-        } else {
-          await startQrCameraStream({ facingMode: 'environment' });
-        }
+        await startQrCameraStream(cameras[0].id);
       } else {
-        await startQrCameraStream({ facingMode: 'environment' });
+        await startQrCameraStream({ facingMode: 'user' });
       }
     } catch (err) {
-      // Fallback to generic environment constraint if getCameras rejected
-      await startQrCameraStream({ facingMode: 'environment' });
+      // Fallback to user-facing webcam constraint if getCameras rejected
+      await startQrCameraStream({ facingMode: 'user' });
     }
   }
 
@@ -3984,7 +4000,9 @@
     const countPill = document.getElementById('admin-preorders-count-pill');
     if (!tbody || !event) return;
 
-    let preOrders = event.preOrders || [];
+    let preOrders = typeof CS_Store.getSortedPreOrders === 'function'
+      ? CS_Store.getSortedPreOrders(event)
+      : (event.preOrders || []);
     if (state.adminFilterDate !== 'ALL') {
       const targetDate = state.adminFilterDate === 'TODAY' ? new Date().toISOString().slice(0, 10) : state.adminFilterDate;
       preOrders = preOrders.filter(p => {

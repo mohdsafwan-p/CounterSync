@@ -3289,6 +3289,8 @@ body:not(.light-theme) .btn-qty-card.active {
   border-radius: 18px;
   border: 1.5px solid var(--border-subtle);
   background: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  font-weight: 800;
   cursor: pointer;
   text-align: left;
   transition: all var(--transition-fast);
@@ -5167,4 +5169,58 @@ body:not(.light-theme) .policy-radio-card.active {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 12px;
+}
+
+/* High-Contrast Payment Option Buttons on Pre-Order Handover / QR Scan Result Screen */
+.po-collect-btn {
+  min-height: 48px;
+  padding: 10px 14px;
+  justify-content: center;
+  border-radius: 14px;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-surface-elevated);
+  color: #F8FAFC !important;
+  font-size: 0.94rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+body.light-theme .po-collect-btn {
+  color: #0F172A !important;
+  background: #F8FAFC;
+  border-color: #CBD5E1;
+}
+
+.po-collect-btn .po-collect-label {
+  color: inherit !important;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.po-collect-btn.cash.active {
+  background: rgba(16, 185, 129, 0.22) !important;
+  border-color: #10B981 !important;
+  color: #ECFDF5 !important;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35);
+}
+
+body.light-theme .po-collect-btn.cash.active {
+  background: #D1FAE5 !important;
+  border-color: #059669 !important;
+  color: #065F46 !important;
+}
+
+.po-collect-btn.upi.active {
+  background: rgba(37, 99, 235, 0.26) !important;
+  border-color: #3B82F6 !important;
+  color: #EFF6FF !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+}
+
+body.light-theme .po-collect-btn.upi.active {
+  background: #DBEAFE !important;
+  border-color: #1D4ED8 !important;
+  color: #1E3A8A !important;
 }
