@@ -2627,7 +2627,7 @@
           </div>
           <div class="preorder-item-sub">
             <strong>${p.token}</strong> • ${p.phone} • ${p.copies} ${p.copies === 1 ? 'copy' : 'copies'} (₹${p.totalAmount || (p.copies * (event.unitPrice || 100))})
-            ${p.utrRef ? ` • UTR: ${p.utrRef}` : ''}
+            ${isCourier && p.courierCharge > 0 ? ` • +₹${p.courierCharge} courier` : ''}
             ${isFulfilled && p.fulfilledAt ? ` • Handed over at ${new Date(p.fulfilledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
           </div>
           ${isCourier && p.address ? `<div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 3px;">📍 ${p.address}${p.pincode ? ' - ' + p.pincode : ''}</div>` : ''}
@@ -2879,7 +2879,10 @@
     }
     if (elBuyer) elBuyer.textContent = preOrder.buyerName || '--';
     if (elPhone) elPhone.textContent = preOrder.phone || '--';
-    if (elCopies) elCopies.textContent = `${preOrder.copies} ${preOrder.copies === 1 ? 'copy' : 'copies'} • ₹${totalAmt.toLocaleString('en-IN')}`;
+    if (elCopies) {
+      const feeText = (isCourier && preOrder.courierCharge > 0) ? ` (incl. ₹${preOrder.courierCharge} courier)` : '';
+      elCopies.textContent = `${preOrder.copies} ${preOrder.copies === 1 ? 'copy' : 'copies'} • ₹${totalAmt.toLocaleString('en-IN')}${feeText}`;
+    }
     if (elDelivery) elDelivery.textContent = isCourier ? '🚚 Courier Delivery' : '🏪 Counter Pickup';
 
     if (elAddrRow && elAddr) {
@@ -3646,6 +3649,36 @@
       btnAdminScanQr.addEventListener('click', () => openQrScannerModal('admin'));
     }
 
+    // 4.1d Prebook Options Panel Save & Copy Link
+    const btnCopyBookingLinkPanel = document.getElementById('btn-copy-booking-link-panel');
+    if (btnCopyBookingLinkPanel && btnCopyBookingLink) {
+      btnCopyBookingLinkPanel.addEventListener('click', () => btnCopyBookingLink.click());
+    }
+
+    const btnSavePrebook = document.getElementById('btn-save-prebook-settings');
+    if (btnSavePrebook) {
+      btnSavePrebook.addEventListener('click', () => {
+        const upiId = (document.getElementById('admin-prebook-upi-id')?.value || '').trim();
+        const upiName = (document.getElementById('admin-prebook-upi-name')?.value || '').trim();
+        const whatsappNumber = (document.getElementById('admin-prebook-whatsapp')?.value || '').trim();
+        const courierCharge = document.getElementById('admin-prebook-courier-charge')?.value || '0';
+
+        try {
+          CS_Store.updatePrebookSettings(state.eventKey, {
+            upiId,
+            upiName,
+            whatsappNumber,
+            courierCharge
+          });
+          CS_Audio.handshakeSuccess();
+          showToast('Prebook settings saved & synced to cloud!', 'success');
+        } catch (err) {
+          CS_Audio.alertWarning();
+          showToast(err.message, 'error');
+        }
+      });
+    }
+
     // 4.2 Multi-Day Date Filter
     document.getElementById('admin-date-filter').addEventListener('change', (e) => {
       state.adminFilterDate = e.target.value;
@@ -3700,6 +3733,26 @@
     const adminKeeperDisplay = document.getElementById('admin-stockroom-keeper-display');
     if (adminKeeperDisplay && event.stockRoom) {
       adminKeeperDisplay.textContent = event.stockRoom.keeperName || event.stockRoom.keeper || 'Vikram Malhotra';
+    }
+
+    // Populate Prebook Settings Panel inputs
+    const pb = event.prebookSettings || {};
+    const firstCounter = (event.counters && event.counters.length > 0) ? event.counters[0] : null;
+    const inpPbUpi = document.getElementById('admin-prebook-upi-id');
+    const inpPbUpiName = document.getElementById('admin-prebook-upi-name');
+    const inpPbWa = document.getElementById('admin-prebook-whatsapp');
+    const inpPbCourier = document.getElementById('admin-prebook-courier-charge');
+    if (inpPbUpi && document.activeElement !== inpPbUpi) {
+      inpPbUpi.value = pb.upiId || event.upiId || (firstCounter && firstCounter.upiId) || '';
+    }
+    if (inpPbUpiName && document.activeElement !== inpPbUpiName) {
+      inpPbUpiName.value = pb.upiName || event.name || '';
+    }
+    if (inpPbWa && document.activeElement !== inpPbWa) {
+      inpPbWa.value = pb.whatsappNumber || '';
+    }
+    if (inpPbCourier && document.activeElement !== inpPbCourier) {
+      inpPbCourier.value = pb.courierCharge !== undefined ? pb.courierCharge : 0;
     }
 
     // Populate date filter dropdown
@@ -3840,74 +3893,6 @@
     });
   }
 
-  function renderAdminPreOrdersTable() {
-    const event = CS_Store.getEvent(state.eventKey);
-    const tbody = document.getElementById('admin-preorders-tbody');
-    const countPill = document.getElementById('admin-preorders-count-pill');
-    if (!tbody || !event) return;
-
-    let preOrders = event.preOrders || [];
-    if (state.adminFilterDate !== 'ALL') {
-      const targetDate = state.adminFilterDate === 'TODAY' ? new Date().toISOString().slice(0, 10) : state.adminFilterDate;
-      preOrders = preOrders.filter(p => {
-        const d = (p.createdAt || p.fulfilledAt || '').slice(0, 10);
-        return !d || d === targetDate;
-      });
-    }
-
-    if (countPill) {
-      countPill.textContent = `${preOrders.length} ${preOrders.length === 1 ? 'Pre-Order' : 'Pre-Orders'}`;
-    }
-
-    tbody.innerHTML = '';
-    if (preOrders.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color: var(--text-muted); padding: 18px;">No pre-orders recorded for this event yet. Share the Public Booking Link to receive orders!</td></tr>`;
-      return;
-    }
-
-    preOrders.forEach(p => {
-      const isFulfilled = p.status === 'FULFILLED';
-      const isPaid = p.paymentType === 'PAID';
-      const isCourier = (p.deliveryMethod || '').toUpperCase() === 'COURIER';
-      const amt = p.totalAmount || ((p.copies || 1) * (event.unitPrice || 100));
-      const tr = document.createElement('tr');
-
-      tr.innerHTML = `
-        <td><strong class="font-mono">${p.token}</strong></td>
-        <td><strong>${p.buyerName || '--'}</strong></td>
-        <td class="font-mono">${p.phone || '--'}</td>
-        <td><strong>${p.copies}</strong> • ₹${amt.toLocaleString('en-IN')}</td>
-        <td style="font-size: 0.8rem;">
-          <span class="stock-pill" style="font-size: 0.7rem; ${isCourier ? 'background: rgba(0, 102, 255, 0.12); color: #0066FF;' : ''}">
-            ${isCourier ? '🚚 COURIER' : '🏪 PICKUP'}
-          </span>
-          ${isCourier && p.address ? `<div style="margin-top: 3px; color: var(--text-secondary); max-width: 220px;">${p.address}${p.pincode ? ' - ' + p.pincode : ''}</div>` : ''}
-        </td>
-        <td style="font-size: 0.8rem;">
-          <span class="${isPaid ? 'pill-already-paid' : 'pill-pay-pickup'}">${isPaid ? 'Paid UPI' : 'Pay on Pickup'}</span>
-          ${p.utrRef ? `<div class="font-mono" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">UTR: ${p.utrRef}</div>` : ''}
-        </td>
-        <td>
-          <span class="stock-pill" style="${isFulfilled ? 'background: #ECFDF5; color: #059669;' : 'background: #FFFBEB; color: #D97706;'}">
-            ${isFulfilled ? '✓ DELIVERED' : 'PENDING'}
-          </span>
-        </td>
-        <td>
-          <button type="button" class="btn-pill btn-pill-subtle btn-admin-po-action" style="padding: 4px 10px; font-size: 0.76rem;">
-            ${isFulfilled ? '👁️ View' : '✓ Handover'}
-          </button>
-        </td>
-      `;
-
-      const actBtn = tr.querySelector('.btn-admin-po-action');
-      if (actBtn) {
-        actBtn.addEventListener('click', () => openPreOrderHandoverModal(p));
-      }
-
-      tbody.appendChild(tr);
-    });
-  }
-
   function renderAdminDonationsLedger() {
     const event = CS_Store.getEvent(state.eventKey);
     const tbody = document.getElementById('admin-donations-tbody');
@@ -3942,74 +3927,6 @@
         <td><span class="stock-pill" style="font-size: 0.72rem;">${d.payment_mode || 'CASH'}</span></td>
         <td style="font-size: 0.8rem; color: var(--text-secondary);">${d.notes || (d.linked_sale_id ? 'Linked: ' + d.linked_sale_id : 'Discretionary contribution')}</td>
       `;
-      tbody.appendChild(tr);
-    });
-  }
-
-  function renderAdminPreOrdersTable() {
-    const event = CS_Store.getEvent(state.eventKey);
-    const tbody = document.getElementById('admin-preorders-tbody');
-    const countPill = document.getElementById('admin-preorders-count-pill');
-    if (!tbody || !event) return;
-
-    let preOrders = event.preOrders || [];
-    if (state.adminFilterDate !== 'ALL') {
-      const targetDate = state.adminFilterDate === 'TODAY' ? new Date().toISOString().slice(0, 10) : state.adminFilterDate;
-      preOrders = preOrders.filter(p => {
-        const d = (p.createdAt || p.fulfilledAt || '').slice(0, 10);
-        return !d || d === targetDate;
-      });
-    }
-
-    if (countPill) {
-      countPill.textContent = `${preOrders.length} ${preOrders.length === 1 ? 'Pre-Order' : 'Pre-Orders'}`;
-    }
-
-    tbody.innerHTML = '';
-    if (preOrders.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color: var(--text-muted); padding: 18px;">No pre-orders recorded for this event yet. Share the Public Booking Link to receive orders!</td></tr>`;
-      return;
-    }
-
-    preOrders.forEach(p => {
-      const isFulfilled = p.status === 'FULFILLED';
-      const isPaid = p.paymentType === 'PAID';
-      const isCourier = (p.deliveryMethod || '').toUpperCase() === 'COURIER';
-      const amt = p.totalAmount || ((p.copies || 1) * (event.unitPrice || 100));
-      const tr = document.createElement('tr');
-
-      tr.innerHTML = `
-        <td><strong class="font-mono">${p.token}</strong></td>
-        <td><strong>${p.buyerName || '--'}</strong></td>
-        <td class="font-mono">${p.phone || '--'}</td>
-        <td><strong>${p.copies}</strong> • ₹${amt.toLocaleString('en-IN')}</td>
-        <td style="font-size: 0.8rem;">
-          <span class="stock-pill" style="font-size: 0.7rem; ${isCourier ? 'background: rgba(0, 102, 255, 0.12); color: #0066FF;' : ''}">
-            ${isCourier ? '🚚 COURIER' : '🏪 PICKUP'}
-          </span>
-          ${isCourier && p.address ? `<div style="margin-top: 3px; color: var(--text-secondary); max-width: 220px;">${p.address}${p.pincode ? ' - ' + p.pincode : ''}</div>` : ''}
-        </td>
-        <td style="font-size: 0.8rem;">
-          <span class="${isPaid ? 'pill-already-paid' : 'pill-pay-pickup'}">${isPaid ? 'Paid UPI' : 'Pay on Pickup'}</span>
-          ${p.utrRef ? `<div class="font-mono" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">UTR: ${p.utrRef}</div>` : ''}
-        </td>
-        <td>
-          <span class="stock-pill" style="${isFulfilled ? 'background: #ECFDF5; color: #059669;' : 'background: #FFFBEB; color: #D97706;'}">
-            ${isFulfilled ? '✓ DELIVERED' : 'PENDING'}
-          </span>
-        </td>
-        <td>
-          <button type="button" class="btn-pill btn-pill-subtle btn-admin-po-action" style="padding: 4px 10px; font-size: 0.76rem;">
-            ${isFulfilled ? '👁️ View' : '✓ Handover'}
-          </button>
-        </td>
-      `;
-
-      const actBtn = tr.querySelector('.btn-admin-po-action');
-      if (actBtn) {
-        actBtn.addEventListener('click', () => openPreOrderHandoverModal(p));
-      }
-
       tbody.appendChild(tr);
     });
   }
@@ -4097,7 +4014,10 @@
         <td><strong class="font-mono">${p.token}</strong></td>
         <td><strong>${p.buyerName || '--'}</strong></td>
         <td class="font-mono">${p.phone || '--'}</td>
-        <td><strong>${p.copies}</strong> • ₹${amt.toLocaleString('en-IN')}</td>
+        <td>
+          <strong>${p.copies}</strong> • ₹${amt.toLocaleString('en-IN')}
+          ${isCourier && p.courierCharge > 0 ? `<div style="font-size: 0.72rem; color: var(--text-muted);">incl. ₹${p.courierCharge} courier</div>` : ''}
+        </td>
         <td style="font-size: 0.8rem;">
           <span class="stock-pill" style="font-size: 0.7rem; ${isCourier ? 'background: rgba(0, 102, 255, 0.12); color: #0066FF;' : ''}">
             ${isCourier ? '🚚 COURIER' : '🏪 PICKUP'}
@@ -4106,7 +4026,6 @@
         </td>
         <td style="font-size: 0.8rem;">
           <span class="${isPaid ? 'pill-already-paid' : 'pill-pay-pickup'}">${isPaid ? 'Paid UPI' : 'Pay on Pickup'}</span>
-          ${p.utrRef ? `<div class="font-mono" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">UTR: ${p.utrRef}</div>` : ''}
         </td>
         <td>
           <span class="stock-pill" style="${isFulfilled ? 'background: #ECFDF5; color: #059669;' : 'background: #FFFBEB; color: #D97706;'}">
@@ -5146,9 +5065,12 @@
     if (elBookTitle) elBookTitle.textContent = event.bookTitle || 'Festival Edition Book';
     if (elUnitPrice) elUnitPrice.textContent = `₹${unitPrice.toLocaleString('en-IN')}`;
 
+    const pb = event.prebookSettings || {};
     const firstCounter = (event.counters && event.counters.length > 0) ? event.counters[0] : null;
-    const upiId = (event.upiId) || (firstCounter && firstCounter.upiId) || 'countersync@upi';
-    const payeeName = (firstCounter && (firstCounter.upiName || firstCounter.name)) || event.name || 'CounterSync';
+    const upiId = pb.upiId || event.upiId || (firstCounter && firstCounter.upiId) || 'countersync@upi';
+    const payeeName = pb.upiName || (firstCounter && (firstCounter.upiName || firstCounter.name)) || event.name || 'CounterSync';
+    const configuredCourierCharge = Math.max(0, Number(pb.courierCharge) || 0);
+    const organizerWhatsapp = String(pb.whatsappNumber || '').replace(/[^\d]/g, '');
 
     // Public Form Reactive State
     let pubQty = 1;
@@ -5157,6 +5079,9 @@
     let pubPayType = 'PAID';
 
     const elTotalDisplay = document.getElementById('pub-total-amount-display');
+    const elCourierChargeLine = document.getElementById('pub-courier-charge-line');
+    const elCourierBreakdownText = document.getElementById('pub-courier-breakdown-text');
+    const elCourierOptSub = document.getElementById('pub-courier-opt-sub');
     const elQrPayAmount = document.getElementById('pub-qr-pay-amount');
     const elUpiPill = document.getElementById('pub-upi-id-pill');
     const elUpiAppLink = document.getElementById('pub-upi-app-link');
@@ -5167,6 +5092,12 @@
     const elUpiPanel = document.getElementById('pub-upi-qr-panel');
     const elRlBanner = document.getElementById('pub-rate-limit-banner');
 
+    if (elCourierOptSub) {
+      elCourierOptSub.textContent = configuredCourierCharge > 0
+        ? `Deliver to address (+₹${configuredCourierCharge} courier charge)`
+        : 'Deliver to home / office address';
+    }
+
     function getActivePubQty() {
       if (isCustomQty && elCustomInput) {
         return Math.max(1, parseInt(elCustomInput.value, 10) || 1);
@@ -5174,14 +5105,29 @@
       return pubQty;
     }
 
-    function refreshPublicTotalsAndQr() {
+    function getOrderTotals() {
       const qty = getActivePubQty();
-      const total = qty * unitPrice;
+      const bookSubtotal = qty * unitPrice;
+      const courierFee = pubDelivery === 'COURIER' ? configuredCourierCharge : 0;
+      return { qty, bookSubtotal, courierFee, total: bookSubtotal + courierFee };
+    }
+
+    function refreshPublicTotalsAndQr() {
+      const { qty, bookSubtotal, courierFee, total } = getOrderTotals();
       if (elTotalDisplay) elTotalDisplay.textContent = `₹${total.toLocaleString('en-IN')}`;
       if (elQrPayAmount) elQrPayAmount.textContent = `₹${total.toLocaleString('en-IN')}`;
       if (elUpiPill) elUpiPill.textContent = upiId;
 
-      const note = `${cleanKey} PreOrder (${qty} copies)`;
+      if (elCourierChargeLine && elCourierBreakdownText) {
+        if (pubDelivery === 'COURIER' && courierFee > 0) {
+          elCourierChargeLine.classList.remove('hidden');
+          elCourierBreakdownText.textContent = `₹${bookSubtotal.toLocaleString('en-IN')} + ₹${courierFee.toLocaleString('en-IN')}`;
+        } else {
+          elCourierChargeLine.classList.add('hidden');
+        }
+      }
+
+      const note = `${cleanKey} PreOrder (${qty} copies${courierFee > 0 ? ' + Courier' : ''})`;
       const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(payeeName)}&am=${total.toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
       if (elUpiAppLink) elUpiAppLink.href = upiUri;
 
@@ -5250,24 +5196,38 @@
     // Delivery mode toggle
     const btnPickup = document.getElementById('btn-pub-delivery-pickup');
     const btnCourier = document.getElementById('btn-pub-delivery-courier');
+    const btnPayUpi = document.getElementById('btn-pub-pay-upi');
+    const btnPayPickup = document.getElementById('btn-pub-pay-pickup');
+    const payModeGrid = document.getElementById('pub-pay-mode-grid');
+
     if (btnPickup && btnCourier) {
       btnPickup.addEventListener('click', () => {
         pubDelivery = 'PICKUP';
         btnPickup.classList.add('active');
         btnCourier.classList.remove('active');
         if (elCourierFields) elCourierFields.classList.add('hidden');
+        // Show Pay on Pickup option for Counter Pickup
+        if (btnPayPickup) btnPayPickup.classList.remove('hidden');
+        if (payModeGrid) payModeGrid.style.gridTemplateColumns = '';
+        refreshPublicTotalsAndQr();
       });
       btnCourier.addEventListener('click', () => {
         pubDelivery = 'COURIER';
         btnCourier.classList.add('active');
         btnPickup.classList.remove('active');
         if (elCourierFields) elCourierFields.classList.remove('hidden');
+        // Remove Pay on Pickup option when Courier Delivery is selected & enforce UPI
+        if (btnPayPickup) btnPayPickup.classList.add('hidden');
+        if (payModeGrid) payModeGrid.style.gridTemplateColumns = '1fr';
+        pubPayType = 'PAID';
+        if (btnPayUpi) btnPayUpi.classList.add('active');
+        if (btnPayPickup) btnPayPickup.classList.remove('active');
+        if (elUpiPanel) elUpiPanel.classList.remove('hidden');
+        refreshPublicTotalsAndQr();
       });
     }
 
     // Payment mode toggle
-    const btnPayUpi = document.getElementById('btn-pub-pay-upi');
-    const btnPayPickup = document.getElementById('btn-pub-pay-pickup');
     if (btnPayUpi && btnPayPickup) {
       btnPayUpi.addEventListener('click', () => {
         pubPayType = 'PAID';
@@ -5277,10 +5237,49 @@
         refreshPublicTotalsAndQr();
       });
       btnPayPickup.addEventListener('click', () => {
+        if (pubDelivery === 'COURIER') return;
         pubPayType = 'PAY_ON_PICKUP';
         btnPayPickup.classList.add('active');
         btnPayUpi.classList.remove('active');
         if (elUpiPanel) elUpiPanel.classList.add('hidden');
+      });
+    }
+
+    // Share Payment Screenshot to Organizer WhatsApp BEFORE form submission
+    const btnShareScreenshot = document.getElementById('btn-pub-share-screenshot');
+    const elSharedHint = document.getElementById('pub-screenshot-shared-hint');
+    if (btnShareScreenshot) {
+      btnShareScreenshot.addEventListener('click', () => {
+        const buyerName = (document.getElementById('pub-buyer-name')?.value || '').trim() || 'Customer';
+        const rawPhone = (document.getElementById('pub-buyer-phone')?.value || '').replace(/\D/g, '') || 'Not entered';
+        const address = (document.getElementById('pub-courier-address')?.value || '').trim();
+        const pincode = (document.getElementById('pub-courier-pincode')?.value || '').replace(/\D/g, '');
+        const { qty, bookSubtotal, courierFee, total } = getOrderTotals();
+
+        const msgLines = [
+          `*${event.name || cleanKey} — Payment Screenshot*`,
+          `Name: ${buyerName}`,
+          `WhatsApp: ${rawPhone}`,
+          `Copies: ${qty} (Books: ₹${bookSubtotal})`,
+          `Delivery: ${pubDelivery === 'COURIER' ? 'Courier Delivery' : 'Counter Pickup'}`,
+          (pubDelivery === 'COURIER' && courierFee > 0) ? `Courier Charge: ₹${courierFee}` : null,
+          (pubDelivery === 'COURIER' && address) ? `Address: ${address}${pincode ? ' - PIN ' + pincode : ''}` : null,
+          `*Total Paid via UPI: ₹${total}*`,
+          ``,
+          `Please find my UPI payment screenshot attached.`
+        ].filter(Boolean);
+
+        const encodedMsg = encodeURIComponent(msgLines.join('\n'));
+        let waUrl = `https://api.whatsapp.com/send?text=${encodedMsg}`;
+        if (organizerWhatsapp && organizerWhatsapp.length >= 10) {
+          const fullWa = organizerWhatsapp.length === 10 ? `91${organizerWhatsapp}` : organizerWhatsapp;
+          waUrl = `https://wa.me/${fullWa}?text=${encodedMsg}`;
+        } else {
+          showToast('Organizer WhatsApp not set in Admin Panel; opening WhatsApp share picker.', 'info');
+        }
+
+        window.open(waUrl, '_blank', 'noopener,noreferrer');
+        if (elSharedHint) elSharedHint.classList.remove('hidden');
       });
     }
 
@@ -5364,7 +5363,7 @@
 
       if (passPay) {
         passPay.textContent = preOrder.paymentType === 'PAID'
-          ? `✓ Paid via UPI (Ref: ${preOrder.utrRef})`
+          ? `✓ Paid via UPI (₹${preOrder.totalAmount})`
           : `Pay ₹${preOrder.totalAmount} at Counter`;
       }
 
@@ -5395,10 +5394,10 @@
           `Token ID: *${preOrder.token}*`,
           `Name: ${preOrder.buyerName}`,
           `WhatsApp: ${preOrder.phone}`,
-          `Copies: ${preOrder.copies} (Total: ₹${preOrder.totalAmount})`,
+          `Copies: ${preOrder.copies}${preOrder.courierCharge > 0 ? ` (+₹${preOrder.courierCharge} courier)` : ''} | Total: ₹${preOrder.totalAmount}`,
           `Mode: ${preOrder.deliveryMethod === 'COURIER' ? 'Courier Delivery' : 'Counter Pickup'}`,
           preOrder.deliveryMethod === 'COURIER' ? `Address: ${preOrder.address} - PIN ${preOrder.pincode}` : null,
-          `Payment: ${preOrder.paymentType === 'PAID' ? 'Paid UPI (UTR: ' + preOrder.utrRef + ')' : 'Pay on Pickup (₹' + preOrder.totalAmount + ')'}`,
+          `Payment: ${preOrder.paymentType === 'PAID' ? 'Paid via UPI' : 'Pay on Pickup (₹' + preOrder.totalAmount + ')'}`,
           ``,
           `Pass Code: ${qrPayload}`
         ].filter(Boolean);
@@ -5424,7 +5423,6 @@
         const qty = getActivePubQty();
         const address = (document.getElementById('pub-courier-address')?.value || '').trim();
         const pincode = (document.getElementById('pub-courier-pincode')?.value || '').replace(/\D/g, '');
-        const utrRef = (document.getElementById('pub-utr-ref')?.value || '').trim();
 
         if (!buyerName) {
           showToast('Please enter your full name', 'error');
@@ -5448,12 +5446,8 @@
             return;
           }
         }
-        if (pubPayType === 'PAID' && utrRef.length < 6) {
-          showToast('Please enter your UPI UTR / Transaction Reference ID after payment', 'error');
-          document.getElementById('pub-utr-ref')?.focus();
-          return;
-        }
 
+        const effectivePayType = pubDelivery === 'COURIER' ? 'PAID' : pubPayType;
         const rlError = checkPublicRateLimit(rawPhone, qty, pubDelivery);
         if (rlError) {
           if (elRlBanner) {
@@ -5481,8 +5475,7 @@
             deliveryMethod: pubDelivery,
             address,
             pincode,
-            paymentType: pubPayType,
-            utrRef
+            paymentType: effectivePayType
           });
 
           if (window.CS_Firebase && window.CS_Firebase.isReady && typeof window.CS_Firebase.submitPublicPreOrder === 'function') {
@@ -5520,9 +5513,12 @@
         if (btnPickup) btnPickup.classList.add('active');
         if (btnCourier) btnCourier.classList.remove('active');
         if (elCourierFields) elCourierFields.classList.add('hidden');
+        if (btnPayPickup) btnPayPickup.classList.remove('hidden');
+        if (payModeGrid) payModeGrid.style.gridTemplateColumns = '';
         if (btnPayUpi) btnPayUpi.classList.add('active');
         if (btnPayPickup) btnPayPickup.classList.remove('active');
         if (elUpiPanel) elUpiPanel.classList.remove('hidden');
+        if (elSharedHint) elSharedHint.classList.add('hidden');
         if (elRlBanner) elRlBanner.classList.add('hidden');
         refreshPublicTotalsAndQr();
         if (elPassCard) elPassCard.classList.add('hidden');

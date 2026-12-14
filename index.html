@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800;900&family=Manjari:wght@400;700&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Bulletproof Standalone CSS -->
-  <link rel="stylesheet" href="./css/style.css?v=26">
+  <link rel="stylesheet" href="./css/style.css?v=27">
 </head>
 <body>
   <div id="app">
@@ -1185,8 +1185,50 @@
           </table>
         </div>
 
+        <!-- Prebook Options & Controls Panel (Admin Panel) -->
+        <div class="data-table-wrapper" id="admin-prebook-settings-card" style="margin-top: 24px; padding: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+            <div>
+              <h3 style="margin: 0; font-size: 1.08rem; font-weight: 800; display: flex; align-items: center; gap: 8px;">
+                <span>📲</span> Prebook Settings &amp; Controls
+              </h3>
+              <p style="font-size: 0.8rem; color: var(--text-secondary); margin: 4px 0 0;">
+                Configure online UPI account, WhatsApp screenshot number, and courier charge for the public prebook link.
+              </p>
+            </div>
+            <button type="button" id="btn-copy-booking-link-panel" class="btn-pill" style="background: linear-gradient(135deg, #25D366, #128C7E); color: #FFFFFF; border: none; font-size: 0.8rem; padding: 6px 14px; font-weight: 800;">
+              🔗 Copy Booking Link
+            </button>
+          </div>
+
+          <div class="admin-prebook-grid">
+            <div>
+              <label class="input-label" for="admin-prebook-upi-id">Online Payment UPI Account *</label>
+              <input type="text" id="admin-prebook-upi-id" class="font-mono" placeholder="e.g. eventbook@okhdfcbank">
+            </div>
+            <div>
+              <label class="input-label" for="admin-prebook-upi-name">Account Display Name</label>
+              <input type="text" id="admin-prebook-upi-name" placeholder="e.g. Almuneer Book Stall">
+            </div>
+            <div>
+              <label class="input-label" for="admin-prebook-whatsapp">WhatsApp Number (Payment Screenshot) *</label>
+              <input type="tel" id="admin-prebook-whatsapp" class="font-mono" maxlength="15" placeholder="e.g. 9847012345 or 919847012345">
+            </div>
+            <div>
+              <label class="input-label" for="admin-prebook-courier-charge">Courier Charge (₹)</label>
+              <input type="number" id="admin-prebook-courier-charge" class="font-mono" min="0" step="5" value="0" placeholder="e.g. 50">
+            </div>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end; margin-top: 14px;">
+            <button type="button" id="btn-save-prebook-settings" class="btn-pill btn-pill-primary" style="height: 42px; padding: 0 20px; font-weight: 800;">
+              ✓ Save Prebook Settings
+            </button>
+          </div>
+        </div>
+
         <!-- Public WhatsApp Pre-Orders & Courier Bookings Register -->
-        <div class="data-table-wrapper" id="admin-preorders-wrapper" style="margin-top: 24px;">
+        <div class="data-table-wrapper" id="admin-preorders-wrapper" style="margin-top: 20px;">
           <div class="data-table-header">
             <h3>🎟️ Pre-Orders & Courier Bookings Register</h3>
             <span class="stock-pill" id="admin-preorders-count-pill" style="background: rgba(245, 158, 11, 0.15); color: #D97706; border-color: rgba(245, 158, 11, 0.35);">0 Pre-Orders</span>
@@ -1199,7 +1241,7 @@
                 <th>WhatsApp</th>
                 <th>Qty / Amount</th>
                 <th>Delivery & Address</th>
-                <th>Payment & UTR</th>
+                <th>Payment</th>
                 <th>Status</th>
                 <th>Action</th>
               </tr>
@@ -1540,9 +1582,15 @@
                 <button type="button" id="btn-pub-qty-plus" class="stepper-circle-btn">+</button>
                 <span style="font-size: 0.85rem; color: var(--text-secondary); font-weight: 700;">copies</span>
               </div>
-              <div class="pub-total-strip">
-                <span>Total Order Amount:</span>
-                <strong id="pub-total-amount-display" class="font-mono">₹100</strong>
+              <div class="pub-total-strip" style="flex-direction: column; align-items: stretch; gap: 4px;">
+                <div id="pub-courier-charge-line" class="hidden" style="display: flex; justify-content: space-between; font-size: 0.82rem; color: var(--text-muted);">
+                  <span>Books Subtotal + Courier Charge:</span>
+                  <span id="pub-courier-breakdown-text" class="font-mono">₹100 + ₹0</span>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span>Total Order Amount:</span>
+                  <strong id="pub-total-amount-display" class="font-mono">₹100</strong>
+                </div>
               </div>
             </div>
 
@@ -1563,7 +1611,7 @@
                   <span class="pub-opt-icon">🚚</span>
                   <div>
                     <div class="pub-opt-title">Courier Delivery</div>
-                    <div class="pub-opt-sub">Deliver to home / office address</div>
+                    <div class="pub-opt-sub" id="pub-courier-opt-sub">Deliver to home / office address</div>
                   </div>
                 </button>
               </div>
@@ -1585,17 +1633,17 @@
               </div>
             </div>
 
-            <!-- 5. Payment Mode: Pay Now via UPI QR + UTR vs Pay on Pickup -->
+            <!-- 5. Payment Mode: Pay Now via UPI QR vs Pay on Pickup -->
             <div class="public-field-card">
               <label class="public-field-label">
                 Payment Mode <span class="req-star">*</span>
               </label>
-              <div class="pub-option-grid">
+              <div class="pub-option-grid" id="pub-pay-mode-grid">
                 <button type="button" class="pub-option-card active" id="btn-pub-pay-upi">
                   <span class="pub-opt-icon">📱</span>
                   <div>
                     <div class="pub-opt-title">Pay Now via UPI QR</div>
-                    <div class="pub-opt-sub">Instant confirmation with UTR Ref</div>
+                    <div class="pub-opt-sub">Instant online payment via UPI app</div>
                   </div>
                 </button>
                 <button type="button" class="pub-option-card" id="btn-pub-pay-pickup">
@@ -1607,10 +1655,10 @@
                 </button>
               </div>
 
-              <!-- Dynamic UPI QR & UTR Reference Panel -->
+              <!-- Dynamic UPI QR & Share Screenshot Panel -->
               <div id="pub-upi-qr-panel" style="margin-top: 16px; padding-top: 16px; border-top: 1px dashed var(--border-subtle); text-align: center;">
                 <div style="font-size: 0.85rem; font-weight: 800; color: var(--text-primary); margin-bottom: 10px;">
-                  Scan & Pay <span id="pub-qr-pay-amount" style="color: #0066FF;">₹100</span> via GPay / PhonePe / Paytm
+                  Scan &amp; Pay <span id="pub-qr-pay-amount" style="color: #0066FF;">₹100</span> via GPay / PhonePe / Paytm
                 </div>
                 <div class="pub-qr-box-wrap">
                   <div id="pub-upi-qr-render"></div>
@@ -1621,12 +1669,19 @@
                     📲 Open UPI App
                   </a>
                 </div>
-                <div style="margin-top: 14px; text-align: left;">
-                  <label class="public-field-label" for="pub-utr-ref">
-                    UPI UTR / Transaction Reference ID <span class="req-star">*</span>
-                  </label>
-                  <input type="text" id="pub-utr-ref" class="public-input font-mono" placeholder="Enter 12-digit UTR or Txn Ref No." maxlength="30">
-                  <div class="public-field-hint">Copy the 12-digit UTR / UPI Ref number from your payment receipt after paying.</div>
+
+                <!-- Share Payment Screenshot on WhatsApp BEFORE submission -->
+                <div style="margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border-subtle);">
+                  <div style="font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 8px; font-weight: 600;">
+                    After paying, share your payment screenshot to organizer WhatsApp before submitting:
+                  </div>
+                  <button type="button" id="btn-pub-share-screenshot" class="btn-whatsapp-share press-effect" style="width: 100%; border: none; cursor: pointer;">
+                    <span>💬</span>
+                    <span>Share Payment Screenshot on WhatsApp</span>
+                  </button>
+                  <div id="pub-screenshot-shared-hint" class="hidden" style="font-size: 0.76rem; color: #10B981; font-weight: 700; margin-top: 6px;">
+                    ✓ WhatsApp opened! Now tap "Confirm Pre-Order &amp; Generate Pass" below.
+                  </div>
                 </div>
               </div>
             </div>
@@ -2498,7 +2553,7 @@
   <script src="./js/firebase-config.js?v=26"></script>
   <script src="./js/qrcode.js?v=20"></script>
   <script src="./js/seed.js?v=20"></script>
-  <script src="./js/store.js?v=26"></script>
-  <script src="./js/app.js?v=26"></script>
+  <script src="./js/store.js?v=27"></script>
+  <script src="./js/app.js?v=27"></script>
 </body>
 </html>

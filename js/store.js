@@ -633,12 +633,66 @@ class CounterSyncStore {
     return event;
   }
 
+  updatePrebookSettings(eventKey, settings) {
+    const cleanKey = String(eventKey || "").toUpperCase().trim();
+    const data = this.getData();
+    const event = data.events ? data.events[cleanKey] : null;
+    if (!event) throw new Error("Event not found");
+
+    const cleanUpi = String(settings.upiId || "").trim();
+    const cleanUpiName = String(settings.upiName || "").trim();
+    const cleanWa = String(settings.whatsappNumber || "").replace(/[^\d]/g, "");
+    const courierCharge = Math.max(0, parseInt(settings.courierCharge, 10) || 0);
+
+    if (cleanWa && cleanWa.length < 10) {
+      throw new Error("WhatsApp number must be at least 10 digits");
+    }
+
+    event.prebookSettings = {
+      upiId: cleanUpi,
+      upiName: cleanUpiName || event.name || cleanKey,
+      whatsappNumber: cleanWa,
+      courierCharge,
+      updatedAt: new Date().toISOString()
+    };
+
+    this.saveData(data);
+    return event.prebookSettings;
+  }
+
   saveEvent(event) {
     if (!event || !event.key) return;
     const data = this.getData();
     data.events[event.key] = event;
     this.saveData(data);
     return event;
+  }
+
+  updatePrebookSettings(eventKey, settings) {
+    const cleanKey = String(eventKey || "").toUpperCase().trim();
+    const data = this.getData();
+    const event = data.events ? data.events[cleanKey] : null;
+    if (!event) throw new Error("Event not found");
+
+    const cleanUpi = String(settings.upiId || "").trim();
+    const cleanUpiName = String(settings.upiName || "").trim();
+    const cleanWa = String(settings.whatsappNumber || "").replace(/[^\d]/g, "");
+    const courierCharge = Math.max(0, parseInt(settings.courierCharge, 10) || 0);
+
+    if (cleanWa && cleanWa.length < 10) {
+      throw new Error("WhatsApp number must be at least 10 digits");
+    }
+
+    event.prebookSettings = {
+      upiId: cleanUpi,
+      upiName: cleanUpiName || event.name || cleanKey,
+      whatsappNumber: cleanWa,
+      courierCharge,
+      updatedAt: new Date().toISOString()
+    };
+
+    this.saveData(data);
+    return event.prebookSettings;
   }
 
   // --- Counters CRUD ---
@@ -1361,7 +1415,7 @@ class CounterSyncStore {
     return token;
   }
 
-  addPublicPreOrder({ eventKey, buyerName, phone, copies, deliveryMethod, address, pincode, paymentType, utrRef, notes }) {
+  addPublicPreOrder({ eventKey, buyerName, phone, copies, deliveryMethod, address, pincode, paymentType, notes }) {
     const cleanKey = String(eventKey || "").toUpperCase().trim();
     const data = this.getData();
     const event = data.events ? data.events[cleanKey] : null;
@@ -1373,8 +1427,10 @@ class CounterSyncStore {
     const method = (deliveryMethod || "PICKUP").toUpperCase() === "COURIER" ? "COURIER" : "PICKUP";
     const cleanAddress = String(address || "").trim();
     const cleanPin = String(pincode || "").replace(/\D/g, "");
-    const payType = (paymentType || "PAY_ON_PICKUP").toUpperCase() === "PAID" ? "PAID" : "PAY_ON_PICKUP";
-    const cleanUtr = String(utrRef || "").trim();
+    // Courier Delivery requires Pay Now via UPI (no Pay on Pickup)
+    const payType = method === "COURIER"
+      ? "PAID"
+      : ((paymentType || "PAY_ON_PICKUP").toUpperCase() === "PAID" ? "PAID" : "PAY_ON_PICKUP");
 
     if (!cleanName) throw new Error("Full Name is required");
     if (!/^\d{10}$/.test(cleanPhone)) throw new Error("Please enter a valid 10-digit WhatsApp number");
@@ -1383,14 +1439,14 @@ class CounterSyncStore {
       if (cleanAddress.length < 8) throw new Error("Please enter a complete delivery address for courier");
       if (!/^\d{6}$/.test(cleanPin)) throw new Error("Please enter a valid 6-digit PIN code");
     }
-    if (payType === "PAID" && cleanUtr.length < 6) {
-      throw new Error("Please enter a valid UPI UTR / Transaction Reference ID");
-    }
 
     if (!event.preOrders) event.preOrders = [];
     const token = this.generatePreOrderToken(cleanKey, event.preOrders);
     const unitPrice = Number(event.unitPrice) || 100;
-    const totalAmount = count * unitPrice;
+    const bookSubtotal = count * unitPrice;
+    const configuredCourier = (event.prebookSettings && Number(event.prebookSettings.courierCharge)) || 0;
+    const courierCharge = method === "COURIER" ? Math.max(0, configuredCourier) : 0;
+    const totalAmount = bookSubtotal + courierCharge;
     const nowIso = new Date().toISOString();
 
     const preOrder = {
@@ -1400,19 +1456,20 @@ class CounterSyncStore {
       phone: cleanPhone,
       copies: count,
       unitPrice,
+      bookSubtotal,
+      courierCharge,
       totalAmount,
       deliveryMethod: method,
       address: method === "COURIER" ? cleanAddress : "",
       pincode: method === "COURIER" ? cleanPin : "",
       paymentType: payType,
       paymentMode: payType === "PAID" ? "UPI_PREPAID" : "PAY_ON_PICKUP",
-      utrRef: payType === "PAID" ? cleanUtr : "",
       status: "PENDING",
       createdAt: nowIso,
       fulfilledAt: null,
       fulfilledByCounter: null,
       source: "PUBLIC_WHATSAPP_LINK",
-      notes: notes ? String(notes).trim() : (method === "COURIER" ? `Courier: ${cleanAddress} (${cleanPin})` : "Public WhatsApp Booking")
+      notes: notes ? String(notes).trim() : (method === "COURIER" ? `Courier (+₹${courierCharge}): ${cleanAddress} (${cleanPin})` : "Public WhatsApp Booking")
     };
 
     event.preOrders.unshift(preOrder);
@@ -1876,9 +1933,9 @@ class CounterSyncStore {
       "Customer Name",
       "WhatsApp Number",
       "Copies",
+      "Courier Charge (INR)",
       "Total Amount (INR)",
       "Payment Type",
-      "UTR Reference",
       "Delivery Method",
       "Delivery Address",
       "PIN Code",
@@ -1899,9 +1956,9 @@ class CounterSyncStore {
         esc(p.buyerName || ""),
         esc(p.phone || ""),
         p.copies || 0,
+        p.courierCharge || 0,
         p.totalAmount || ((p.copies || 0) * (event.unitPrice || 100)),
         esc(p.paymentType || "PAY_ON_PICKUP"),
-        esc(p.utrRef || ""),
         esc(p.deliveryMethod || "PICKUP"),
         esc(p.address || ""),
         esc(p.pincode || ""),

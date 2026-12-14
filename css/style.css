@@ -5162,3 +5162,9 @@ body:not(.light-theme) .policy-radio-card.active {
   margin-bottom: 8px;
   border-bottom: 1px solid var(--border-subtle);
 }
+
+.admin-prebook-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
