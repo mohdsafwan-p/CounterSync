@@ -3,7 +3,7 @@
  * Bulletproof offline asset caching for outdoor festival tents & remote fairgrounds.
  */
 
-const CACHE_NAME = 'countersync-cache-v25';
+const CACHE_NAME = 'countersync-cache-v26';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

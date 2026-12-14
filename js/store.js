@@ -1340,6 +1340,93 @@ class CounterSyncStore {
     );
   }
 
+  // --- Public WhatsApp Pre-Order Booking ---
+  generatePreOrderToken(eventKey, existingPreOrders = []) {
+    const cleanKey = String(eventKey || "EVT").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const prefix = (cleanKey.replace(/[0-9]/g, "").slice(0, 3) || cleanKey.slice(0, 3) || "EVT").padEnd(3, "X");
+    const yr = String(new Date().getFullYear()).slice(-2);
+    const existingSet = new Set((existingPreOrders || []).map(p => String(p.token || "").toUpperCase()));
+    let token = "";
+    for (let i = 0; i < 20; i++) {
+      const rand = Math.floor(1000 + Math.random() * 9000);
+      const candidate = `${prefix}-${yr}-${rand}`;
+      if (!existingSet.has(candidate)) {
+        token = candidate;
+        break;
+      }
+    }
+    if (!token) {
+      token = `${prefix}-${yr}-${Date.now().toString().slice(-4)}`;
+    }
+    return token;
+  }
+
+  addPublicPreOrder({ eventKey, buyerName, phone, copies, deliveryMethod, address, pincode, paymentType, utrRef, notes }) {
+    const cleanKey = String(eventKey || "").toUpperCase().trim();
+    const data = this.getData();
+    const event = data.events ? data.events[cleanKey] : null;
+    if (!event) throw new Error("Event not found");
+
+    const cleanName = String(buyerName || "").trim();
+    const cleanPhone = String(phone || "").replace(/\D/g, "");
+    const count = parseInt(copies, 10);
+    const method = (deliveryMethod || "PICKUP").toUpperCase() === "COURIER" ? "COURIER" : "PICKUP";
+    const cleanAddress = String(address || "").trim();
+    const cleanPin = String(pincode || "").replace(/\D/g, "");
+    const payType = (paymentType || "PAY_ON_PICKUP").toUpperCase() === "PAID" ? "PAID" : "PAY_ON_PICKUP";
+    const cleanUtr = String(utrRef || "").trim();
+
+    if (!cleanName) throw new Error("Full Name is required");
+    if (!/^\d{10}$/.test(cleanPhone)) throw new Error("Please enter a valid 10-digit WhatsApp number");
+    if (isNaN(count) || count <= 0 || count > 500) throw new Error("Please select a valid quantity (1 - 500 copies)");
+    if (method === "COURIER") {
+      if (cleanAddress.length < 8) throw new Error("Please enter a complete delivery address for courier");
+      if (!/^\d{6}$/.test(cleanPin)) throw new Error("Please enter a valid 6-digit PIN code");
+    }
+    if (payType === "PAID" && cleanUtr.length < 6) {
+      throw new Error("Please enter a valid UPI UTR / Transaction Reference ID");
+    }
+
+    if (!event.preOrders) event.preOrders = [];
+    const token = this.generatePreOrderToken(cleanKey, event.preOrders);
+    const unitPrice = Number(event.unitPrice) || 100;
+    const totalAmount = count * unitPrice;
+    const nowIso = new Date().toISOString();
+
+    const preOrder = {
+      token,
+      eventKey: cleanKey,
+      buyerName: cleanName,
+      phone: cleanPhone,
+      copies: count,
+      unitPrice,
+      totalAmount,
+      deliveryMethod: method,
+      address: method === "COURIER" ? cleanAddress : "",
+      pincode: method === "COURIER" ? cleanPin : "",
+      paymentType: payType,
+      paymentMode: payType === "PAID" ? "UPI_PREPAID" : "PAY_ON_PICKUP",
+      utrRef: payType === "PAID" ? cleanUtr : "",
+      status: "PENDING",
+      createdAt: nowIso,
+      fulfilledAt: null,
+      fulfilledByCounter: null,
+      source: "PUBLIC_WHATSAPP_LINK",
+      notes: notes ? String(notes).trim() : (method === "COURIER" ? `Courier: ${cleanAddress} (${cleanPin})` : "Public WhatsApp Booking")
+    };
+
+    event.preOrders.unshift(preOrder);
+
+    // Save locally without calling syncEventToCloud over the whole event doc (cloud uses atomic arrayUnion)
+    try {
+      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
+      this._broadcast('SYNC', { timestamp: Date.now() });
+      this._notifySubscribers('LOCAL_SAVE', null);
+    } catch (e) {}
+
+    return { preOrder, event };
+  }
+
   // --- Pre-Order Fulfillment ---
   fulfillPreOrder({ eventKey, token, counterId, paymentMode }) {
     const data = this.getData();
@@ -1353,16 +1440,21 @@ class CounterSyncStore {
     const counter = event.counters.find(c => c.id === counterId);
     if (!counter) throw new Error("Counter not found");
 
-    if (counter.currentStock < preOrder.copies) {
-      throw new Error(`Insufficient stock at this counter to fulfill pre-order! Needed: ${preOrder.copies}, Available: ${counter.currentStock}`);
+    // Verify against live physical shelf stock
+    const liveCounter = this.getCounter(eventKey, counterId);
+    const availableStock = liveCounter ? liveCounter.currentStock : counter.currentStock;
+
+    if (availableStock < preOrder.copies) {
+      throw new Error(`Insufficient stock at this counter to fulfill pre-order! Needed: ${preOrder.copies}, Available: ${availableStock}`);
     }
 
     // Deduct stock
-    counter.currentStock -= preOrder.copies;
+    counter.currentStock = Math.max(0, availableStock - preOrder.copies);
 
     preOrder.status = "FULFILLED";
     preOrder.fulfilledAt = new Date().toISOString();
     preOrder.fulfilledByCounter = counter.id;
+    preOrder.fulfilledByCounterName = counter.name;
 
     let revenueCollected = 0;
     if (preOrder.paymentType === "PAY_ON_PICKUP") {
@@ -1382,9 +1474,12 @@ class CounterSyncStore {
       buyerPhone: preOrder.phone,
       type: "PREORDER_FULFILLMENT",
       preOrderToken: preOrder.token,
+      deliveryMethod: preOrder.deliveryMethod || "PICKUP",
+      utrRef: preOrder.utrRef || "",
       voided: false
     };
 
+    if (!event.transactions) event.transactions = [];
     event.transactions.unshift(txn);
     this.saveData(data);
     return { preOrder, txn };
@@ -1701,13 +1796,27 @@ class CounterSyncStore {
     const event = this.getEvent(eventKey);
     if (!event) return "";
 
-    let txns = event.transactions || [];
-    const isSingleDay = filterDate && filterDate !== "ALL";
+    const esc = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
 
-    if (isSingleDay) {
-      const targetDate = filterDate === "TODAY" ? new Date().toISOString().slice(0, 10) : filterDate;
+    let txns = event.transactions || [];
+    let preOrders = event.preOrders || [];
+    const isSingleDay = filterDate && filterDate !== "ALL";
+    const targetDate = isSingleDay
+      ? (filterDate === "TODAY" ? new Date().toISOString().slice(0, 10) : filterDate)
+      : null;
+
+    if (targetDate) {
       txns = txns.filter(t => t.timestamp && t.timestamp.slice(0, 10) === targetDate);
+      preOrders = preOrders.filter(p => {
+        const d = (p.createdAt || p.fulfilledAt || "").slice(0, 10);
+        return d === targetDate;
+      });
     }
+
+    const preOrderMap = {};
+    (event.preOrders || []).forEach(p => {
+      if (p && p.token) preOrderMap[p.token.toUpperCase()] = p;
+    });
 
     const headers = [
       "Transaction ID",
@@ -1721,29 +1830,90 @@ class CounterSyncStore {
       "Payment Mode",
       "Buyer Name",
       "Buyer Phone / Recipient Designation",
+      "Pre-Order Token",
+      "Delivery Method",
+      "Delivery Address",
+      "PIN Code",
+      "UTR Reference",
       "Void Status",
       "Void Reason",
       "Voided By"
     ];
 
-    const rows = txns.map(t => [
-      `"${t.id}"`,
-      `"${t.timestamp}"`,
-      `"${t.counterId}"`,
-      `"${(t.counterName || "").replace(/"/g, '""')}"`,
-      `"${t.type}"`,
-      t.copies,
-      t.unitPrice,
-      t.totalAmount,
-      `"${t.paymentMode}"`,
-      `"${(t.buyerName || "").replace(/"/g, '""')}"`,
-      `"${(t.buyerPhone || t.designation || "").replace(/"/g, '""')}"`,
-      t.voided ? "VOIDED" : "VALID",
-      `"${(t.voidReason || "").replace(/"/g, '""')}"`,
-      `"${(t.voidedBy || "").replace(/"/g, '""')}"`
-    ]);
+    const rows = txns.map(t => {
+      const po = t.preOrderToken ? preOrderMap[String(t.preOrderToken).toUpperCase()] : null;
+      return [
+        esc(t.id),
+        esc(t.timestamp),
+        esc(t.counterId),
+        esc(t.counterName || ""),
+        esc(t.type),
+        t.copies || 0,
+        t.unitPrice || 0,
+        t.totalAmount || 0,
+        esc(t.paymentMode),
+        esc(t.buyerName || ""),
+        esc(t.buyerPhone || t.designation || ""),
+        esc(t.preOrderToken || ""),
+        esc(po ? (po.deliveryMethod || "PICKUP") : (t.deliveryMethod || "")),
+        esc(po ? (po.address || "") : ""),
+        esc(po ? (po.pincode || "") : ""),
+        esc(po ? (po.utrRef || "") : (t.utrRef || "")),
+        t.voided ? "VOIDED" : "VALID",
+        esc(t.voidReason || ""),
+        esc(t.voidedBy || "")
+      ];
+    });
 
-    return [headers.join(","), ...rows.map(r => r.join(","))].join("\r\n");
+    const csvLines = [headers.join(","), ...rows.map(r => r.join(","))];
+
+    // Append complete Pre-Orders & Courier Delivery Register so pending & courier orders are exported with full address details
+    csvLines.push("");
+    csvLines.push(esc("--- PRE-ORDERS & DELIVERY REGISTER ---"));
+    const poHeaders = [
+      "Token ID",
+      "Created At (ISO)",
+      "Customer Name",
+      "WhatsApp Number",
+      "Copies",
+      "Total Amount (INR)",
+      "Payment Type",
+      "UTR Reference",
+      "Delivery Method",
+      "Delivery Address",
+      "PIN Code",
+      "Order Status",
+      "Fulfilled At (ISO)",
+      "Fulfilled By Counter",
+      "Source",
+      "Notes"
+    ];
+    csvLines.push(poHeaders.join(","));
+
+    preOrders.forEach(p => {
+      const counterObj = p.fulfilledByCounter ? (event.counters || []).find(c => c.id === p.fulfilledByCounter) : null;
+      const counterLabel = p.fulfilledByCounterName || (counterObj ? counterObj.name : (p.fulfilledByCounter || ""));
+      csvLines.push([
+        esc(p.token),
+        esc(p.createdAt || ""),
+        esc(p.buyerName || ""),
+        esc(p.phone || ""),
+        p.copies || 0,
+        p.totalAmount || ((p.copies || 0) * (event.unitPrice || 100)),
+        esc(p.paymentType || "PAY_ON_PICKUP"),
+        esc(p.utrRef || ""),
+        esc(p.deliveryMethod || "PICKUP"),
+        esc(p.address || ""),
+        esc(p.pincode || ""),
+        esc(p.status || "PENDING"),
+        esc(p.fulfilledAt || ""),
+        esc(counterLabel),
+        esc(p.source || "EVENT_SEED"),
+        esc(p.notes || "")
+      ].join(","));
+    });
+
+    return csvLines.join("\r\n");
   }
 
   // --- POS Backup & Disaster Recovery Architecture (Section 2 & 3 Schema) ---

@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800;900&family=Manjari:wght@400;700&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Bulletproof Standalone CSS -->
-  <link rel="stylesheet" href="./css/style.css?v=25">
+  <link rel="stylesheet" href="./css/style.css?v=26">
 </head>
 <body>
   <div id="app">
@@ -443,10 +443,16 @@
 
         <!-- TAB 2: PRE-ORDERS (Image 2) -->
         <div id="tab-pane-preorders" class="dock-content-pane hidden">
-          <!-- Search Bar -->
-          <div class="preorder-search-box">
-            <span class="search-glass-icon">🔍</span>
-            <input type="text" id="input-search-preorder" placeholder="Search buyer name, phone, or token ID..." class="preorder-search-input">
+          <!-- Search Bar + Universal QR Scanner Trigger -->
+          <div class="preorder-toolbar-row">
+            <div class="preorder-search-box" style="flex: 1; margin-bottom: 0;">
+              <span class="search-glass-icon">🔍</span>
+              <input type="text" id="input-search-preorder" placeholder="Search buyer name, phone, or token ID..." class="preorder-search-input">
+            </div>
+            <button type="button" id="btn-scan-qr-pos" class="btn-scan-qr-hero press-effect" title="Scan Pre-Order Pass QR with Camera or Webcam">
+              <span>📷</span>
+              <span>Scan QR Token</span>
+            </button>
           </div>
 
           <!-- Pre-Orders Cards Container -->
@@ -970,6 +976,12 @@
               <span id="admin-master-key-code" class="master-key-code">CS2026</span>
               <button id="btn-copy-access-key" class="btn-copy-key" title="Copy to clipboard">📋 Copy</button>
             </div>
+            <button id="btn-copy-booking-link" class="btn-pill" style="background: linear-gradient(135deg, #25D366, #128C7E); color: #FFFFFF; border: none; font-weight: 800; box-shadow: 0 4px 14px rgba(37, 211, 102, 0.28);">
+              🔗 Copy Public Booking Link
+            </button>
+            <button id="btn-admin-scan-qr" class="btn-pill btn-pill-subtle" style="border-color: rgba(0, 102, 255, 0.4); color: var(--cs-electric-blue);">
+              📷 Scan Pre-Order QR
+            </button>
             <button id="btn-open-event-settings" class="btn-pill btn-pill-subtle">⚙️ Event Settings</button>
             <button id="btn-open-counter-mgmt" class="btn-pill btn-pill-primary">➕ Manage Counters</button>
           </div>
@@ -1168,6 +1180,31 @@
               </tr>
             </thead>
             <tbody id="admin-transfers-tbody">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Public WhatsApp Pre-Orders & Courier Bookings Register -->
+        <div class="data-table-wrapper" id="admin-preorders-wrapper" style="margin-top: 24px;">
+          <div class="data-table-header">
+            <h3>🎟️ Pre-Orders & Courier Bookings Register</h3>
+            <span class="stock-pill" id="admin-preorders-count-pill" style="background: rgba(245, 158, 11, 0.15); color: #D97706; border-color: rgba(245, 158, 11, 0.35);">0 Pre-Orders</span>
+          </div>
+          <table class="cs-table">
+            <thead>
+              <tr>
+                <th>Token ID</th>
+                <th>Customer</th>
+                <th>WhatsApp</th>
+                <th>Qty / Amount</th>
+                <th>Delivery & Address</th>
+                <th>Payment & UTR</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="admin-preorders-tbody">
               <!-- Dynamically populated -->
             </tbody>
           </table>
@@ -1433,6 +1470,234 @@
             <button id="btn-exit-rental-status" class="btn-pill" style="height: 40px; background: transparent; color: var(--text-muted); border: 1px solid var(--border-subtle);">
               Sign Out / Return to Gateway
             </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. Isolated Public WhatsApp Pre-Order Booking View (?book=EVENT_KEY) -->
+      <section id="view-public-booking" class="public-booking-shell hidden">
+        <!-- Loading State -->
+        <div id="public-booking-loading" class="public-form-card" style="text-align: center; padding: 48px 24px;">
+          <div style="font-size: 2.2rem; margin-bottom: 12px;">📖</div>
+          <h2 style="font-size: 1.25rem; font-weight: 800; margin-bottom: 6px;">Loading Event Booking Form...</h2>
+          <p style="font-size: 0.88rem; color: var(--text-secondary);">Fetching book title and live pricing from CounterSync.</p>
+        </div>
+
+        <!-- Event Not Found / Closed State -->
+        <div id="public-booking-error" class="public-form-card hidden" style="text-align: center; padding: 42px 24px;">
+          <div style="font-size: 2.5rem; margin-bottom: 12px;">⚠️</div>
+          <h2 style="font-size: 1.35rem; font-weight: 900; color: var(--color-rose); margin-bottom: 8px;">Booking Link Unavailable</h2>
+          <p id="public-booking-error-msg" style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 20px;">
+            We couldn't find an active event for this booking link. Please check the link shared on WhatsApp or contact the organizer.
+          </p>
+        </div>
+
+        <!-- Main Google-Form Style Booking Form -->
+        <div id="public-booking-form-card" class="hidden">
+          <div class="public-form-banner">
+            <div class="public-form-top-bar"></div>
+            <div class="public-form-badge">OFFICIAL PRE-ORDER FORM</div>
+            <h1 id="pub-event-name" class="public-form-title">Event Name</h1>
+            <p id="pub-book-title" class="public-form-subtitle">Book Title</p>
+            <div class="public-price-pill">
+              <span id="pub-unit-price">₹100</span>
+              <span style="font-weight: 600; opacity: 0.85;">per copy</span>
+            </div>
+          </div>
+
+          <form id="form-public-booking" class="public-form-body" novalidate>
+            <!-- 1. Full Name -->
+            <div class="public-field-card">
+              <label class="public-field-label" for="pub-buyer-name">
+                Full Name <span class="req-star">*</span>
+              </label>
+              <input type="text" id="pub-buyer-name" class="public-input" placeholder="Enter your full name" required autocomplete="name">
+            </div>
+
+            <!-- 2. 10-digit WhatsApp Number -->
+            <div class="public-field-card">
+              <label class="public-field-label" for="pub-buyer-phone">
+                WhatsApp Mobile Number (10 digits) <span class="req-star">*</span>
+              </label>
+              <input type="tel" id="pub-buyer-phone" class="public-input font-mono" placeholder="e.g. 9847012345" maxlength="10" inputmode="numeric" required autocomplete="tel">
+              <div class="public-field-hint">Used to identify your digital pass and send delivery updates.</div>
+            </div>
+
+            <!-- 3. Quantity Selector (+1, +2, +5, Custom) -->
+            <div class="public-field-card">
+              <label class="public-field-label">
+                Number of Copies <span class="req-star">*</span>
+              </label>
+              <div class="pub-qty-grid">
+                <button type="button" class="pub-qty-btn active" data-pub-qty="1">+1 Copy</button>
+                <button type="button" class="pub-qty-btn" data-pub-qty="2">+2 Copies</button>
+                <button type="button" class="pub-qty-btn" data-pub-qty="5">+5 Copies</button>
+                <button type="button" class="pub-qty-btn" data-pub-qty="CUSTOM" id="btn-pub-qty-custom">Custom</button>
+              </div>
+              <div id="pub-custom-qty-wrap" class="hidden" style="margin-top: 12px; display: flex; align-items: center; gap: 10px;">
+                <button type="button" id="btn-pub-qty-minus" class="stepper-circle-btn">−</button>
+                <input type="number" id="pub-custom-qty-input" class="vip-qty-input font-mono" value="3" min="1" max="500" inputmode="numeric">
+                <button type="button" id="btn-pub-qty-plus" class="stepper-circle-btn">+</button>
+                <span style="font-size: 0.85rem; color: var(--text-secondary); font-weight: 700;">copies</span>
+              </div>
+              <div class="pub-total-strip">
+                <span>Total Order Amount:</span>
+                <strong id="pub-total-amount-display" class="font-mono">₹100</strong>
+              </div>
+            </div>
+
+            <!-- 4. Delivery Preference: Pickup vs Courier -->
+            <div class="public-field-card">
+              <label class="public-field-label">
+                Collection / Delivery Mode <span class="req-star">*</span>
+              </label>
+              <div class="pub-option-grid">
+                <button type="button" class="pub-option-card active" id="btn-pub-delivery-pickup">
+                  <span class="pub-opt-icon">🏪</span>
+                  <div>
+                    <div class="pub-opt-title">Pickup at Event Counter</div>
+                    <div class="pub-opt-sub">Collect in person using your QR Pass</div>
+                  </div>
+                </button>
+                <button type="button" class="pub-option-card" id="btn-pub-delivery-courier">
+                  <span class="pub-opt-icon">🚚</span>
+                  <div>
+                    <div class="pub-opt-title">Courier Delivery</div>
+                    <div class="pub-opt-sub">Deliver to home / office address</div>
+                  </div>
+                </button>
+              </div>
+
+              <!-- Courier Address & PIN Code (shown only for Courier Delivery) -->
+              <div id="pub-courier-fields" class="hidden" style="margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--border-subtle);">
+                <div style="margin-bottom: 12px;">
+                  <label class="public-field-label" for="pub-courier-address">
+                    Full Delivery Address <span class="req-star">*</span>
+                  </label>
+                  <textarea id="pub-courier-address" class="public-input" rows="3" placeholder="House/Flat No., Street, Landmark, City, District..." style="height: auto; padding: 12px 14px;"></textarea>
+                </div>
+                <div>
+                  <label class="public-field-label" for="pub-courier-pincode">
+                    6-Digit PIN Code <span class="req-star">*</span>
+                  </label>
+                  <input type="tel" id="pub-courier-pincode" class="public-input font-mono" maxlength="6" inputmode="numeric" placeholder="e.g. 673001">
+                </div>
+              </div>
+            </div>
+
+            <!-- 5. Payment Mode: Pay Now via UPI QR + UTR vs Pay on Pickup -->
+            <div class="public-field-card">
+              <label class="public-field-label">
+                Payment Mode <span class="req-star">*</span>
+              </label>
+              <div class="pub-option-grid">
+                <button type="button" class="pub-option-card active" id="btn-pub-pay-upi">
+                  <span class="pub-opt-icon">📱</span>
+                  <div>
+                    <div class="pub-opt-title">Pay Now via UPI QR</div>
+                    <div class="pub-opt-sub">Instant confirmation with UTR Ref</div>
+                  </div>
+                </button>
+                <button type="button" class="pub-option-card" id="btn-pub-pay-pickup">
+                  <span class="pub-opt-icon">💵</span>
+                  <div>
+                    <div class="pub-opt-title">Pay on Pickup</div>
+                    <div class="pub-opt-sub">Pay Cash / UPI at counter handover</div>
+                  </div>
+                </button>
+              </div>
+
+              <!-- Dynamic UPI QR & UTR Reference Panel -->
+              <div id="pub-upi-qr-panel" style="margin-top: 16px; padding-top: 16px; border-top: 1px dashed var(--border-subtle); text-align: center;">
+                <div style="font-size: 0.85rem; font-weight: 800; color: var(--text-primary); margin-bottom: 10px;">
+                  Scan & Pay <span id="pub-qr-pay-amount" style="color: #0066FF;">₹100</span> via GPay / PhonePe / Paytm
+                </div>
+                <div class="pub-qr-box-wrap">
+                  <div id="pub-upi-qr-render"></div>
+                </div>
+                <div style="display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 10px;">
+                  <span id="pub-upi-id-pill" class="upi-id-pill" style="margin: 0; font-size: 0.8rem;">counter@upi</span>
+                  <a id="pub-upi-app-link" href="#" class="btn-pill btn-pill-subtle" style="font-size: 0.78rem; padding: 6px 12px; text-decoration: none;">
+                    📲 Open UPI App
+                  </a>
+                </div>
+                <div style="margin-top: 14px; text-align: left;">
+                  <label class="public-field-label" for="pub-utr-ref">
+                    UPI UTR / Transaction Reference ID <span class="req-star">*</span>
+                  </label>
+                  <input type="text" id="pub-utr-ref" class="public-input font-mono" placeholder="Enter 12-digit UTR or Txn Ref No." maxlength="30">
+                  <div class="public-field-hint">Copy the 12-digit UTR / UPI Ref number from your payment receipt after paying.</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Rate limit / validation alert -->
+            <div id="pub-rate-limit-banner" class="hidden" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); color: #EF4444; border-radius: 14px; padding: 12px 16px; font-size: 0.86rem; font-weight: 700; margin-bottom: 14px;"></div>
+
+            <button type="submit" id="btn-submit-public-booking" class="btn-complete-sale-hero press-effect" style="height: 56px;">
+              <span>Confirm Pre-Order & Generate Pass ✓</span>
+            </button>
+          </form>
+        </div>
+
+        <!-- Screenshot-Ready Digital Pass Card -->
+        <div id="public-digital-pass" class="digital-pass-card hidden">
+          <div class="digital-pass-top">
+            <div class="digital-pass-verified-badge">✓ PRE-ORDER CONFIRMED</div>
+            <h2 id="pass-event-name" style="font-size: 1.25rem; font-weight: 900; color: #FFFFFF; margin: 8px 0 2px;">Almuneer 2026</h2>
+            <p id="pass-book-title" style="font-size: 0.82rem; color: rgba(255,255,255,0.82); margin: 0;">Book Title</p>
+          </div>
+
+          <div class="digital-pass-body">
+            <div style="font-size: 0.72rem; font-weight: 800; letter-spacing: 0.1em; color: var(--text-muted); text-transform: uppercase;">
+              BOOKING TOKEN ID
+            </div>
+            <div id="pass-token-id" class="digital-pass-token font-mono">EVT-26-0000</div>
+
+            <div class="digital-pass-qr-wrap">
+              <div id="pass-qr-render"></div>
+            </div>
+
+            <div class="digital-pass-screenshot-tip">
+              📸 Take a screenshot of this pass & show it at the counter
+            </div>
+
+            <div class="digital-pass-details">
+              <div class="pass-detail-row">
+                <span>Customer</span>
+                <strong id="pass-buyer-name">--</strong>
+              </div>
+              <div class="pass-detail-row">
+                <span>WhatsApp</span>
+                <strong id="pass-buyer-phone" class="font-mono">--</strong>
+              </div>
+              <div class="pass-detail-row">
+                <span>Copies & Total</span>
+                <strong id="pass-qty-total">--</strong>
+              </div>
+              <div class="pass-detail-row">
+                <span>Delivery</span>
+                <strong id="pass-delivery-mode">--</strong>
+              </div>
+              <div class="pass-detail-row hidden" id="pass-address-row">
+                <span>Address</span>
+                <strong id="pass-delivery-address" style="text-align: right; max-width: 65%;">--</strong>
+              </div>
+              <div class="pass-detail-row">
+                <span>Payment</span>
+                <strong id="pass-payment-status">--</strong>
+              </div>
+            </div>
+
+            <div class="digital-pass-actions">
+              <a id="btn-pass-send-whatsapp" href="#" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-share press-effect">
+                <span>💬</span>
+                <span>Send to WhatsApp</span>
+              </a>
+              <button type="button" id="btn-pass-book-another" class="btn-pill btn-pill-subtle" style="width: 100%; height: 44px; justify-content: center; font-weight: 700;">
+                + Book Another Order
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -1826,6 +2091,124 @@
         </div>
       </div>
     </div>
+
+    <!-- Universal Camera & Webcam QR Scanner Modal -->
+    <div id="modal-qr-scanner" class="modal-overlay hidden">
+      <div class="modal-content" style="max-width: 460px;">
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 1.35rem;">📷</span>
+            <h3 style="font-weight: 800; margin: 0;">Scan Pre-Order QR Pass</h3>
+          </div>
+          <button class="modal-close-btn" id="btn-close-qr-scanner" data-close-modal="modal-qr-scanner">✕</button>
+        </div>
+        <p style="font-size: 0.84rem; color: var(--text-secondary); margin-bottom: 12px;">
+          Point mobile back camera or laptop webcam at the buyer's Digital Pass QR code.
+        </p>
+
+        <!-- Camera Switcher Dropdown -->
+        <div id="qr-camera-select-wrap" class="hidden" style="margin-bottom: 10px;">
+          <label class="input-label" for="qr-camera-select">Select Camera / Webcam</label>
+          <select id="qr-camera-select" style="height: 38px; font-size: 0.84rem;"></select>
+        </div>
+
+        <!-- Live Scanner Viewfinder -->
+        <div class="qr-scanner-viewport">
+          <div id="qr-reader-container"></div>
+          <div id="qr-scanner-status" class="qr-scanner-status-text">Initializing camera...</div>
+        </div>
+
+        <!-- Manual Token Fallback -->
+        <div style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border-subtle);">
+          <label class="input-label" for="qr-manual-token-input">Or Enter Token ID Manually</label>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" id="qr-manual-token-input" class="font-mono" placeholder="e.g. ALM-26-0101" style="flex: 1; text-transform: uppercase;">
+            <button type="button" id="btn-qr-manual-lookup" class="btn-pill btn-pill-primary" style="padding: 0 16px; white-space: nowrap;">
+              Lookup
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 1-Tap Pre-Order Handover & Duplicate-Delivery Blocker Modal -->
+    <div id="modal-preorder-handover" class="modal-overlay hidden">
+      <div class="modal-content" style="max-width: 450px;">
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 1.4rem;">🎟️</span>
+            <h3 id="po-handover-modal-title" style="font-weight: 800; margin: 0;">Pre-Order Handover</h3>
+          </div>
+          <button class="modal-close-btn" data-close-modal="modal-preorder-handover">✕</button>
+        </div>
+
+        <!-- Already Delivered Blocker Alert -->
+        <div id="po-handover-blocked-banner" class="hidden" style="background: rgba(239, 68, 68, 0.12); border: 1.5px solid rgba(239, 68, 68, 0.45); border-radius: 14px; padding: 14px; margin-bottom: 14px; color: #EF4444;">
+          <div style="font-weight: 900; font-size: 0.98rem; margin-bottom: 4px;">⛔ ALREADY DELIVERED / HANDED OVER</div>
+          <div id="po-handover-blocked-info" style="font-size: 0.82rem; font-weight: 600;"></div>
+        </div>
+
+        <!-- Order Summary Card -->
+        <div class="po-handover-summary-box">
+          <div class="po-summary-token-row">
+            <span id="po-handover-token" class="font-mono" style="font-size: 1.15rem; font-weight: 900; color: var(--cs-electric-blue);">ALM-26-0101</span>
+            <span id="po-handover-pay-badge" class="pill-already-paid">Already Paid</span>
+          </div>
+          <div class="pass-detail-row">
+            <span>Buyer Name</span>
+            <strong id="po-handover-buyer">--</strong>
+          </div>
+          <div class="pass-detail-row">
+            <span>WhatsApp</span>
+            <strong id="po-handover-phone" class="font-mono">--</strong>
+          </div>
+          <div class="pass-detail-row">
+            <span>Quantity & Amount</span>
+            <strong id="po-handover-copies">--</strong>
+          </div>
+          <div class="pass-detail-row">
+            <span>Delivery Mode</span>
+            <strong id="po-handover-delivery">--</strong>
+          </div>
+          <div class="pass-detail-row hidden" id="po-handover-address-row">
+            <span>Courier Address</span>
+            <strong id="po-handover-address" style="text-align: right; max-width: 65%;">--</strong>
+          </div>
+          <div class="pass-detail-row hidden" id="po-handover-utr-row">
+            <span>UPI UTR Ref</span>
+            <strong id="po-handover-utr" class="font-mono">--</strong>
+          </div>
+        </div>
+
+        <!-- Collect Payment Mode (only shown when PAY_ON_PICKUP and PENDING) -->
+        <div id="po-handover-collect-wrap" class="hidden" style="margin-bottom: 14px;">
+          <label class="input-label">Collect Payment Mode on Handover *</label>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <button type="button" class="pay-mode-card cash active" id="btn-po-collect-cash" style="min-height: 46px; padding: 8px 12px;">
+              <span>💵 Cash</span>
+            </button>
+            <button type="button" class="pay-mode-card upi" id="btn-po-collect-upi" style="min-height: 46px; padding: 8px 12px;">
+              <span>📱 UPI / GPay</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Counter Selector (shown only when opened from Admin Dashboard) -->
+        <div id="po-handover-admin-counter-wrap" class="hidden" style="margin-bottom: 14px;">
+          <label class="input-label" for="po-handover-admin-counter-select">Fulfill From Counter Stock *</label>
+          <select id="po-handover-admin-counter-select"></select>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 10px; margin-top: 16px;">
+          <button type="button" class="btn-pill btn-pill-subtle" data-close-modal="modal-preorder-handover" style="height: 48px; font-weight: 700;">
+            Close
+          </button>
+          <button type="button" id="btn-confirm-preorder-handover" class="btn-complete-sale press-effect" style="height: 48px; background: linear-gradient(135deg, #F59E0B, #D97706); font-weight: 800; font-size: 0.96rem;">
+            ✓ Confirm 1-Tap Handover
+          </button>
+        </div>
+      </div>
+    </div>
         </div>
       </div>
     </div>
@@ -2105,15 +2488,17 @@
   </div>
 
   <!-- Scripts -->
+  <!-- Universal QR Scanner SDK (html5-qrcode) -->
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <!-- Firebase v10 Compat SDK (App, Auth, Firestore, Analytics) -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-analytics-compat.js"></script>
-  <script src="./js/firebase-config.js?v=20"></script>
+  <script src="./js/firebase-config.js?v=26"></script>
   <script src="./js/qrcode.js?v=20"></script>
   <script src="./js/seed.js?v=20"></script>
-  <script src="./js/store.js?v=25"></script>
-  <script src="./js/app.js?v=25"></script>
+  <script src="./js/store.js?v=26"></script>
+  <script src="./js/app.js?v=26"></script>
 </body>
 </html>

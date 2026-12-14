@@ -102,7 +102,11 @@
     idleSecondsRemaining: 180, // 3 minutes
     idleTimerInterval: null,
     pendingSaleData: null,
-    activeUpiQrCode: null
+    activeUpiQrCode: null,
+    qrScannerInstance: null,
+    qrScannerContext: 'pos',
+    activeHandoverPreOrder: null,
+    activeHandoverCollectMode: 'CASH'
   };
 
   // --- DOM Elements Cache ---
@@ -129,6 +133,7 @@
     el.viewOwnerPortal = document.getElementById('view-owner-portal');
     el.viewHostRequest = document.getElementById('view-host-request');
     el.viewRentalStatus = document.getElementById('view-rental-status');
+    el.viewPublicBooking = document.getElementById('view-public-booking');
     el.modalRentalApproval = document.getElementById('modal-rental-approval');
 
     // Landing screen elements
@@ -314,7 +319,7 @@
 
   // Helper: check if active workspace is an approved live/hosted workspace (PIN lock enabled)
   function isLiveHostedWorkspace() {
-    if (state.currentView === 'landing' || state.currentView === 'host-request' || state.currentView === 'rental-status' || state.currentView === 'owner-portal') {
+    if (state.currentView === 'landing' || state.currentView === 'host-request' || state.currentView === 'rental-status' || state.currentView === 'owner-portal' || state.currentView === 'public-booking') {
       return false;
     }
     if (state.role === 'OWNER') {
@@ -359,8 +364,8 @@
     // activate timer logic ONLY after event has been approved and is live/hosted.
     const isLiveHosted = isLiveHostedWorkspace();
 
-    // Header auto-hiding behavior: Hidden on gateway landing screen
-    if (viewName === 'landing') {
+    // Header auto-hiding behavior: Hidden on gateway landing screen and public booking page
+    if (viewName === 'landing' || viewName === 'public-booking') {
       el.appHeader.classList.add('hidden');
       stopIdleTimer();
     } else {
@@ -384,6 +389,7 @@
     if (el.viewOwnerPortal) el.viewOwnerPortal.classList.toggle('hidden', viewName !== 'owner-portal');
     if (el.viewHostRequest) el.viewHostRequest.classList.toggle('hidden', viewName !== 'host-request');
     if (el.viewRentalStatus) el.viewRentalStatus.classList.toggle('hidden', viewName !== 'rental-status');
+    if (el.viewPublicBooking) el.viewPublicBooking.classList.toggle('hidden', viewName !== 'public-booking');
 
     // Quick lock & timer visibility: ONLY show when live/hosted event is active
     const showLockControls = isLiveHosted;
@@ -1573,6 +1579,12 @@
       });
     }
 
+    // Universal QR Scanner Button in Counter Pre-Orders Tab
+    const btnScanQrPos = document.getElementById('btn-scan-qr-pos');
+    if (btnScanQrPos) {
+      btnScanQrPos.addEventListener('click', () => openQrScannerModal('pos'));
+    }
+
     // Denomination Inputs
     const denomInputs = document.querySelectorAll('.denom-input');
     denomInputs.forEach(inp => {
@@ -2601,20 +2613,24 @@
       const card = document.createElement('div');
       const isFulfilled = p.status === 'FULFILLED';
       const isPaid = p.paymentType === 'PAID';
+      const isCourier = (p.deliveryMethod || '').toUpperCase() === 'COURIER';
 
       card.className = `preorder-item-card ${isFulfilled ? 'fulfilled' : ''}`;
 
       card.innerHTML = `
-        <div>
-          <div class="preorder-item-title-row">
+        <div style="min-width: 0;">
+          <div class="preorder-item-title-row" style="flex-wrap: wrap;">
             <span class="preorder-item-name">${p.buyerName}</span>
             <span class="${isPaid ? 'pill-already-paid' : 'pill-pay-pickup'}">${isPaid ? 'Already Paid' : 'Pay on Pickup'}</span>
+            ${isCourier ? `<span class="pill-courier-tag">🚚 Courier</span>` : ''}
             ${isFulfilled ? `<span class="pill-already-paid" style="background: rgba(16, 185, 129, 0.2); color: #059669; font-weight: 800;">✓ Handed Over</span>` : ''}
           </div>
           <div class="preorder-item-sub">
-            ${p.token} • ${p.phone} • ${p.copies} ${p.copies === 1 ? 'copy' : 'copies'}
+            <strong>${p.token}</strong> • ${p.phone} • ${p.copies} ${p.copies === 1 ? 'copy' : 'copies'} (₹${p.totalAmount || (p.copies * (event.unitPrice || 100))})
+            ${p.utrRef ? ` • UTR: ${p.utrRef}` : ''}
             ${isFulfilled && p.fulfilledAt ? ` • Handed over at ${new Date(p.fulfilledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
           </div>
+          ${isCourier && p.address ? `<div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 3px;">📍 ${p.address}${p.pincode ? ' - ' + p.pincode : ''}</div>` : ''}
         </div>
         <div>
           ${isFulfilled ? `
@@ -2632,7 +2648,7 @@
         if (btnHandover) {
           btnHandover.addEventListener('click', (e) => {
             e.stopPropagation();
-            handleFulfillPreOrder(p);
+            openPreOrderHandoverModal(p);
           });
         }
       }
@@ -2643,36 +2659,344 @@
     updatePreorderUnreadBadge();
   }
 
-  function handleFulfillPreOrder(preOrder) {
-    if (!preOrder || preOrder.status === 'FULFILLED') {
-      showToast(`Order ${preOrder ? preOrder.token : ''} has already been handed over!`, 'info');
+  // --- Universal Camera & Webcam QR Scanner + 1-Tap Pre-Order Handover ---
+  async function stopQrScanner() {
+    if (state.qrScannerInstance) {
+      try {
+        const isScanning = state.qrScannerInstance.isScanning;
+        if (isScanning) {
+          await state.qrScannerInstance.stop();
+        }
+        state.qrScannerInstance.clear();
+      } catch (e) {
+        // Ignore cleanup errors
+      }
+      state.qrScannerInstance = null;
+    }
+  }
+
+  async function startQrCameraStream(cameraOrConfig) {
+    const statusEl = document.getElementById('qr-scanner-status');
+    const readerEl = document.getElementById('qr-reader-container');
+    if (!readerEl || typeof Html5Qrcode === 'undefined') {
+      if (statusEl) statusEl.textContent = 'QR Scanner library unavailable offline. Enter Token ID manually below.';
       return;
     }
 
+    await stopQrScanner();
+    readerEl.innerHTML = '';
+
+    const html5QrCode = new Html5Qrcode('qr-reader-container');
+    state.qrScannerInstance = html5QrCode;
+    if (statusEl) statusEl.textContent = 'Starting camera... Point at QR code.';
+
+    let scanLock = false;
+    try {
+      await html5QrCode.start(
+        cameraOrConfig,
+        { fps: 10, qrbox: { width: 230, height: 230 }, aspectRatio: 1.0 },
+        async (decodedText) => {
+          if (scanLock) return;
+          scanLock = true;
+          await handleDecodedQrText(decodedText);
+        },
+        () => {
+          // Per-frame non-match ignored cleanly
+        }
+      );
+      if (statusEl) statusEl.textContent = '📷 Camera active — Hold QR pass inside the frame';
+    } catch (err) {
+      console.warn('[CounterSync QR] Camera start failed:', err);
+      if (statusEl) {
+        statusEl.textContent = 'Camera access denied or unavailable. Switch camera or enter Token ID manually below.';
+      }
+    }
+  }
+
+  async function openQrScannerModal(context = 'pos') {
+    state.qrScannerContext = context;
+    const modal = document.getElementById('modal-qr-scanner');
+    const manualInput = document.getElementById('qr-manual-token-input');
+    const camWrap = document.getElementById('qr-camera-select-wrap');
+    const camSelect = document.getElementById('qr-camera-select');
+    const statusEl = document.getElementById('qr-scanner-status');
+    if (!modal) return;
+
+    if (manualInput) manualInput.value = '';
+    if (camWrap) camWrap.classList.add('hidden');
+    if (statusEl) statusEl.textContent = 'Initializing camera...';
+    modal.classList.remove('hidden');
+
+    if (typeof Html5Qrcode === 'undefined') {
+      if (statusEl) statusEl.textContent = 'QR scanner library not loaded. Enter Token ID manually below.';
+      if (manualInput) setTimeout(() => manualInput.focus(), 60);
+      return;
+    }
+
+    try {
+      const cameras = await Html5Qrcode.getCameras();
+      if (cameras && cameras.length > 0) {
+        if (camSelect) {
+          camSelect.innerHTML = '';
+          cameras.forEach((cam, idx) => {
+            const opt = document.createElement('option');
+            opt.value = cam.id;
+            opt.textContent = cam.label || `Camera ${idx + 1}`;
+            camSelect.appendChild(opt);
+          });
+          if (cameras.length > 1 && camWrap) {
+            camWrap.classList.remove('hidden');
+          }
+          camSelect.onchange = () => {
+            if (camSelect.value) {
+              startQrCameraStream(camSelect.value);
+            }
+          };
+        }
+
+        const backCam = cameras.find(c => /back|rear|environment/i.test(c.label || ''));
+        if (backCam) {
+          if (camSelect) camSelect.value = backCam.id;
+          await startQrCameraStream(backCam.id);
+        } else if (cameras.length === 1) {
+          if (camSelect) camSelect.value = cameras[0].id;
+          await startQrCameraStream(cameras[0].id);
+        } else {
+          await startQrCameraStream({ facingMode: 'environment' });
+        }
+      } else {
+        await startQrCameraStream({ facingMode: 'environment' });
+      }
+    } catch (err) {
+      // Fallback to generic environment constraint if getCameras rejected
+      await startQrCameraStream({ facingMode: 'environment' });
+    }
+  }
+
+  async function handleDecodedQrText(rawText) {
+    const clean = String(rawText || '').trim();
+    if (!clean) return;
+
+    let scannedEventKey = state.eventKey;
+    let token = clean;
+
+    if (clean.toUpperCase().startsWith('CS_PO|')) {
+      const parts = clean.split('|');
+      if (parts.length >= 3) {
+        scannedEventKey = parts[1].trim().toUpperCase();
+        token = parts[2].trim().toUpperCase();
+      }
+    } else {
+      token = clean.toUpperCase();
+    }
+
+    await stopQrScanner();
+    const scannerModal = document.getElementById('modal-qr-scanner');
+    if (scannerModal) scannerModal.classList.add('hidden');
+
+    if (scannedEventKey !== String(state.eventKey || '').toUpperCase().trim()) {
+      CS_Audio.alertWarning();
+      showToast(`Wrong Event Pass! QR belongs to "${scannedEventKey}", current event is "${state.eventKey}".`, 'error');
+      return;
+    }
+
+    await lookupAndOpenPreOrder(token);
+  }
+
+  async function lookupAndOpenPreOrder(rawToken) {
+    const token = String(rawToken || '').trim().toUpperCase();
+    if (!token) {
+      showToast('Please enter a valid Pre-Order Token ID', 'error');
+      return;
+    }
+
+    let event = CS_Store.getEvent(state.eventKey);
+    let preOrder = event && event.preOrders
+      ? event.preOrders.find(p => String(p.token || '').toUpperCase() === token)
+      : null;
+
+    // If not in local cache yet, pull latest from Firestore in case customer booked moments ago
+    if (!preOrder && window.CS_Firebase && window.CS_Firebase.isReady && typeof window.CS_Firebase.fetchEventOnce === 'function') {
+      try {
+        const cloudEv = await window.CS_Firebase.fetchEventOnce(state.eventKey);
+        if (cloudEv) {
+          CS_Store.updateEventFromCloud(state.eventKey, cloudEv);
+          event = CS_Store.getEvent(state.eventKey);
+          preOrder = event && event.preOrders
+            ? event.preOrders.find(p => String(p.token || '').toUpperCase() === token)
+            : null;
+        }
+      } catch (e) {}
+    }
+
+    if (!preOrder) {
+      CS_Audio.alertWarning();
+      showToast(`Pre-order token "${token}" not found in ${state.eventKey}!`, 'error');
+      return;
+    }
+
+    openPreOrderHandoverModal(preOrder);
+  }
+
+  function openPreOrderHandoverModal(preOrder) {
+    const modal = document.getElementById('modal-preorder-handover');
+    if (!modal || !preOrder) return;
+
     const event = CS_Store.getEvent(state.eventKey);
-    const counter = CS_Store.getCounter(state.eventKey, state.counterId);
-    if (!counter) return;
+    const unitPrice = event ? (event.unitPrice || 100) : 100;
+    state.activeHandoverPreOrder = preOrder;
+    state.activeHandoverCollectMode = 'CASH';
+
+    const isFulfilled = preOrder.status === 'FULFILLED';
+    const isPaid = preOrder.paymentType === 'PAID';
+    const isCourier = (preOrder.deliveryMethod || '').toUpperCase() === 'COURIER';
+    const totalAmt = preOrder.totalAmount || (preOrder.copies * unitPrice);
+
+    const elTitle = document.getElementById('po-handover-modal-title');
+    const elBlocked = document.getElementById('po-handover-blocked-banner');
+    const elBlockedInfo = document.getElementById('po-handover-blocked-info');
+    const elToken = document.getElementById('po-handover-token');
+    const elPayBadge = document.getElementById('po-handover-pay-badge');
+    const elBuyer = document.getElementById('po-handover-buyer');
+    const elPhone = document.getElementById('po-handover-phone');
+    const elCopies = document.getElementById('po-handover-copies');
+    const elDelivery = document.getElementById('po-handover-delivery');
+    const elAddrRow = document.getElementById('po-handover-address-row');
+    const elAddr = document.getElementById('po-handover-address');
+    const elUtrRow = document.getElementById('po-handover-utr-row');
+    const elUtr = document.getElementById('po-handover-utr');
+    const elCollectWrap = document.getElementById('po-handover-collect-wrap');
+    const elAdminCounterWrap = document.getElementById('po-handover-admin-counter-wrap');
+    const elAdminCounterSel = document.getElementById('po-handover-admin-counter-select');
+    const btnConfirm = document.getElementById('btn-confirm-preorder-handover');
+    const btnCollectCash = document.getElementById('btn-po-collect-cash');
+    const btnCollectUpi = document.getElementById('btn-po-collect-upi');
+
+    if (elToken) elToken.textContent = preOrder.token;
+    if (elPayBadge) {
+      elPayBadge.textContent = isPaid ? 'Already Paid (UPI)' : `Collect ₹${totalAmt} on Pickup`;
+      elPayBadge.className = isPaid ? 'pill-already-paid' : 'pill-pay-pickup';
+    }
+    if (elBuyer) elBuyer.textContent = preOrder.buyerName || '--';
+    if (elPhone) elPhone.textContent = preOrder.phone || '--';
+    if (elCopies) elCopies.textContent = `${preOrder.copies} ${preOrder.copies === 1 ? 'copy' : 'copies'} • ₹${totalAmt.toLocaleString('en-IN')}`;
+    if (elDelivery) elDelivery.textContent = isCourier ? '🚚 Courier Delivery' : '🏪 Counter Pickup';
+
+    if (elAddrRow && elAddr) {
+      if (isCourier && preOrder.address) {
+        elAddrRow.classList.remove('hidden');
+        elAddr.textContent = `${preOrder.address}${preOrder.pincode ? ' (PIN: ' + preOrder.pincode + ')' : ''}`;
+      } else {
+        elAddrRow.classList.add('hidden');
+      }
+    }
+
+    if (elUtrRow && elUtr) {
+      if (preOrder.utrRef) {
+        elUtrRow.classList.remove('hidden');
+        elUtr.textContent = preOrder.utrRef;
+      } else {
+        elUtrRow.classList.add('hidden');
+      }
+    }
+
+    if (isFulfilled) {
+      if (elTitle) elTitle.textContent = 'Token Already Delivered';
+      if (elBlocked) elBlocked.classList.remove('hidden');
+      if (elBlockedInfo) {
+        const whenStr = preOrder.fulfilledAt ? new Date(preOrder.fulfilledAt).toLocaleString() : 'earlier';
+        const whereStr = preOrder.fulfilledByCounterName || preOrder.fulfilledByCounter || 'sales counter';
+        elBlockedInfo.textContent = `This pass was already handed over on ${whenStr} via ${whereStr}. Duplicate delivery is blocked.`;
+      }
+      if (elCollectWrap) elCollectWrap.classList.add('hidden');
+      if (elAdminCounterWrap) elAdminCounterWrap.classList.add('hidden');
+      if (btnConfirm) {
+        btnConfirm.classList.add('hidden');
+        btnConfirm.disabled = true;
+      }
+      CS_Audio.alertWarning();
+      showToast(`Blocked: Token ${preOrder.token} was already delivered!`, 'error');
+    } else {
+      if (elTitle) elTitle.textContent = 'Confirm Pre-Order Handover';
+      if (elBlocked) elBlocked.classList.add('hidden');
+      if (btnConfirm) {
+        btnConfirm.classList.remove('hidden');
+        btnConfirm.disabled = false;
+        btnConfirm.textContent = isPaid
+          ? `✓ Confirm 1-Tap Handover (${preOrder.copies} ${preOrder.copies === 1 ? 'copy' : 'copies'})`
+          : `✓ Collect ₹${totalAmt} & Handover`;
+      }
+
+      if (elCollectWrap) {
+        if (isPaid) {
+          elCollectWrap.classList.add('hidden');
+        } else {
+          elCollectWrap.classList.remove('hidden');
+          if (btnCollectCash) btnCollectCash.classList.add('active');
+          if (btnCollectUpi) btnCollectUpi.classList.remove('active');
+        }
+      }
+
+      const needsCounterPicker = (state.currentView === 'admin' || !state.counterId);
+      if (elAdminCounterWrap && elAdminCounterSel) {
+        if (needsCounterPicker && event && event.counters) {
+          elAdminCounterWrap.classList.remove('hidden');
+          elAdminCounterSel.innerHTML = '';
+          event.counters.forEach(c => {
+            const liveC = CS_Store.getCounter(state.eventKey, c.id) || c;
+            const opt = document.createElement('option');
+            opt.value = c.id;
+            opt.textContent = `${c.name} (Stock: ${liveC.currentStock})`;
+            elAdminCounterSel.appendChild(opt);
+          });
+        } else {
+          elAdminCounterWrap.classList.add('hidden');
+        }
+      }
+
+      CS_Audio.handshakeSuccess();
+    }
+
+    modal.classList.remove('hidden');
+  }
+
+  function handleFulfillPreOrder(preOrder, overrideCounterId = null, paymentMode = 'CASH') {
+    if (!preOrder || preOrder.status === 'FULFILLED') {
+      CS_Audio.alertWarning();
+      showToast(`Order ${preOrder ? preOrder.token : ''} has already been handed over!`, 'error');
+      return false;
+    }
+
+    const targetCounterId = overrideCounterId || state.counterId;
+    const counter = targetCounterId ? CS_Store.getCounter(state.eventKey, targetCounterId) : null;
+    if (!counter) {
+      showToast('Please select a valid counter to fulfill this pre-order.', 'error');
+      return false;
+    }
 
     if (counter.currentStock < preOrder.copies) {
       CS_Audio.alertWarning();
-      showToast(`Cannot fulfill! Counter has only ${counter.currentStock} copies remaining on shelf.`, 'error');
-      return;
+      showToast(`Cannot fulfill! ${counter.name} has only ${counter.currentStock} copies remaining on shelf.`, 'error');
+      return false;
     }
 
     try {
       CS_Store.fulfillPreOrder({
         eventKey: state.eventKey,
         token: preOrder.token,
-        counterId: state.counterId,
-        paymentMode: 'CASH'
+        counterId: targetCounterId,
+        paymentMode: paymentMode || 'CASH'
       });
 
       CS_Audio.handshakeSuccess();
       showToast(`Pre-Order ${preOrder.token} successfully Handed Over to ${preOrder.buyerName}!`, 'success');
-      renderPOSWorkspace();
+      if (state.currentView === 'pos') renderPOSWorkspace();
+      if (state.currentView === 'admin') renderAdminDashboard();
+      return true;
     } catch (err) {
       CS_Audio.alertWarning();
       showToast(err.message, 'error');
+      return false;
     }
   }
 
@@ -3298,6 +3622,30 @@
       });
     });
 
+    // 4.1b Copy Public WhatsApp Pre-Order Booking Link (?book=EVENT_KEY)
+    const btnCopyBookingLink = document.getElementById('btn-copy-booking-link');
+    if (btnCopyBookingLink) {
+      btnCopyBookingLink.addEventListener('click', () => {
+        const base = window.location.origin + window.location.pathname;
+        const bookingUrl = `${base}?book=${encodeURIComponent(state.eventKey)}`;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(bookingUrl).then(() => {
+            showToast(`Public Booking Link copied! Share it on WhatsApp.`, 'success');
+          }).catch(() => {
+            prompt('Copy Public Booking Link:', bookingUrl);
+          });
+        } else {
+          prompt('Copy Public Booking Link:', bookingUrl);
+        }
+      });
+    }
+
+    // 4.1c Admin Universal Pre-Order QR Scanner
+    const btnAdminScanQr = document.getElementById('btn-admin-scan-qr');
+    if (btnAdminScanQr) {
+      btnAdminScanQr.addEventListener('click', () => openQrScannerModal('admin'));
+    }
+
     // 4.2 Multi-Day Date Filter
     document.getElementById('admin-date-filter').addEventListener('change', (e) => {
       state.adminFilterDate = e.target.value;
@@ -3431,6 +3779,7 @@
     renderAdminTransactionsRegister();
     renderAdminDonationsLedger();
     renderAdminTransfersAudit();
+    renderAdminPreOrdersTable();
   }
 
   function renderAdminTransactionsRegister() {
@@ -3491,6 +3840,74 @@
     });
   }
 
+  function renderAdminPreOrdersTable() {
+    const event = CS_Store.getEvent(state.eventKey);
+    const tbody = document.getElementById('admin-preorders-tbody');
+    const countPill = document.getElementById('admin-preorders-count-pill');
+    if (!tbody || !event) return;
+
+    let preOrders = event.preOrders || [];
+    if (state.adminFilterDate !== 'ALL') {
+      const targetDate = state.adminFilterDate === 'TODAY' ? new Date().toISOString().slice(0, 10) : state.adminFilterDate;
+      preOrders = preOrders.filter(p => {
+        const d = (p.createdAt || p.fulfilledAt || '').slice(0, 10);
+        return !d || d === targetDate;
+      });
+    }
+
+    if (countPill) {
+      countPill.textContent = `${preOrders.length} ${preOrders.length === 1 ? 'Pre-Order' : 'Pre-Orders'}`;
+    }
+
+    tbody.innerHTML = '';
+    if (preOrders.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color: var(--text-muted); padding: 18px;">No pre-orders recorded for this event yet. Share the Public Booking Link to receive orders!</td></tr>`;
+      return;
+    }
+
+    preOrders.forEach(p => {
+      const isFulfilled = p.status === 'FULFILLED';
+      const isPaid = p.paymentType === 'PAID';
+      const isCourier = (p.deliveryMethod || '').toUpperCase() === 'COURIER';
+      const amt = p.totalAmount || ((p.copies || 1) * (event.unitPrice || 100));
+      const tr = document.createElement('tr');
+
+      tr.innerHTML = `
+        <td><strong class="font-mono">${p.token}</strong></td>
+        <td><strong>${p.buyerName || '--'}</strong></td>
+        <td class="font-mono">${p.phone || '--'}</td>
+        <td><strong>${p.copies}</strong> • ₹${amt.toLocaleString('en-IN')}</td>
+        <td style="font-size: 0.8rem;">
+          <span class="stock-pill" style="font-size: 0.7rem; ${isCourier ? 'background: rgba(0, 102, 255, 0.12); color: #0066FF;' : ''}">
+            ${isCourier ? '🚚 COURIER' : '🏪 PICKUP'}
+          </span>
+          ${isCourier && p.address ? `<div style="margin-top: 3px; color: var(--text-secondary); max-width: 220px;">${p.address}${p.pincode ? ' - ' + p.pincode : ''}</div>` : ''}
+        </td>
+        <td style="font-size: 0.8rem;">
+          <span class="${isPaid ? 'pill-already-paid' : 'pill-pay-pickup'}">${isPaid ? 'Paid UPI' : 'Pay on Pickup'}</span>
+          ${p.utrRef ? `<div class="font-mono" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">UTR: ${p.utrRef}</div>` : ''}
+        </td>
+        <td>
+          <span class="stock-pill" style="${isFulfilled ? 'background: #ECFDF5; color: #059669;' : 'background: #FFFBEB; color: #D97706;'}">
+            ${isFulfilled ? '✓ DELIVERED' : 'PENDING'}
+          </span>
+        </td>
+        <td>
+          <button type="button" class="btn-pill btn-pill-subtle btn-admin-po-action" style="padding: 4px 10px; font-size: 0.76rem;">
+            ${isFulfilled ? '👁️ View' : '✓ Handover'}
+          </button>
+        </td>
+      `;
+
+      const actBtn = tr.querySelector('.btn-admin-po-action');
+      if (actBtn) {
+        actBtn.addEventListener('click', () => openPreOrderHandoverModal(p));
+      }
+
+      tbody.appendChild(tr);
+    });
+  }
+
   function renderAdminDonationsLedger() {
     const event = CS_Store.getEvent(state.eventKey);
     const tbody = document.getElementById('admin-donations-tbody');
@@ -3525,6 +3942,74 @@
         <td><span class="stock-pill" style="font-size: 0.72rem;">${d.payment_mode || 'CASH'}</span></td>
         <td style="font-size: 0.8rem; color: var(--text-secondary);">${d.notes || (d.linked_sale_id ? 'Linked: ' + d.linked_sale_id : 'Discretionary contribution')}</td>
       `;
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderAdminPreOrdersTable() {
+    const event = CS_Store.getEvent(state.eventKey);
+    const tbody = document.getElementById('admin-preorders-tbody');
+    const countPill = document.getElementById('admin-preorders-count-pill');
+    if (!tbody || !event) return;
+
+    let preOrders = event.preOrders || [];
+    if (state.adminFilterDate !== 'ALL') {
+      const targetDate = state.adminFilterDate === 'TODAY' ? new Date().toISOString().slice(0, 10) : state.adminFilterDate;
+      preOrders = preOrders.filter(p => {
+        const d = (p.createdAt || p.fulfilledAt || '').slice(0, 10);
+        return !d || d === targetDate;
+      });
+    }
+
+    if (countPill) {
+      countPill.textContent = `${preOrders.length} ${preOrders.length === 1 ? 'Pre-Order' : 'Pre-Orders'}`;
+    }
+
+    tbody.innerHTML = '';
+    if (preOrders.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color: var(--text-muted); padding: 18px;">No pre-orders recorded for this event yet. Share the Public Booking Link to receive orders!</td></tr>`;
+      return;
+    }
+
+    preOrders.forEach(p => {
+      const isFulfilled = p.status === 'FULFILLED';
+      const isPaid = p.paymentType === 'PAID';
+      const isCourier = (p.deliveryMethod || '').toUpperCase() === 'COURIER';
+      const amt = p.totalAmount || ((p.copies || 1) * (event.unitPrice || 100));
+      const tr = document.createElement('tr');
+
+      tr.innerHTML = `
+        <td><strong class="font-mono">${p.token}</strong></td>
+        <td><strong>${p.buyerName || '--'}</strong></td>
+        <td class="font-mono">${p.phone || '--'}</td>
+        <td><strong>${p.copies}</strong> • ₹${amt.toLocaleString('en-IN')}</td>
+        <td style="font-size: 0.8rem;">
+          <span class="stock-pill" style="font-size: 0.7rem; ${isCourier ? 'background: rgba(0, 102, 255, 0.12); color: #0066FF;' : ''}">
+            ${isCourier ? '🚚 COURIER' : '🏪 PICKUP'}
+          </span>
+          ${isCourier && p.address ? `<div style="margin-top: 3px; color: var(--text-secondary); max-width: 220px;">${p.address}${p.pincode ? ' - ' + p.pincode : ''}</div>` : ''}
+        </td>
+        <td style="font-size: 0.8rem;">
+          <span class="${isPaid ? 'pill-already-paid' : 'pill-pay-pickup'}">${isPaid ? 'Paid UPI' : 'Pay on Pickup'}</span>
+          ${p.utrRef ? `<div class="font-mono" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">UTR: ${p.utrRef}</div>` : ''}
+        </td>
+        <td>
+          <span class="stock-pill" style="${isFulfilled ? 'background: #ECFDF5; color: #059669;' : 'background: #FFFBEB; color: #D97706;'}">
+            ${isFulfilled ? '✓ DELIVERED' : 'PENDING'}
+          </span>
+        </td>
+        <td>
+          <button type="button" class="btn-pill btn-pill-subtle btn-admin-po-action" style="padding: 4px 10px; font-size: 0.76rem;">
+            ${isFulfilled ? '👁️ View' : '✓ Handover'}
+          </button>
+        </td>
+      `;
+
+      const actBtn = tr.querySelector('.btn-admin-po-action');
+      if (actBtn) {
+        actBtn.addEventListener('click', () => openPreOrderHandoverModal(p));
+      }
+
       tbody.appendChild(tr);
     });
   }
@@ -3572,6 +4057,74 @@
         <td style="font-size: 0.8rem; color: var(--text-secondary);">${t.notes || '—'}</td>
         <td><span class="stock-pill" style="${statusStyle}">${status}</span></td>
       `;
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderAdminPreOrdersTable() {
+    const event = CS_Store.getEvent(state.eventKey);
+    const tbody = document.getElementById('admin-preorders-tbody');
+    const countPill = document.getElementById('admin-preorders-count-pill');
+    if (!tbody || !event) return;
+
+    let preOrders = event.preOrders || [];
+    if (state.adminFilterDate !== 'ALL') {
+      const targetDate = state.adminFilterDate === 'TODAY' ? new Date().toISOString().slice(0, 10) : state.adminFilterDate;
+      preOrders = preOrders.filter(p => {
+        const d = (p.createdAt || p.fulfilledAt || '').slice(0, 10);
+        return !d || d === targetDate;
+      });
+    }
+
+    if (countPill) {
+      countPill.textContent = `${preOrders.length} ${preOrders.length === 1 ? 'Pre-Order' : 'Pre-Orders'}`;
+    }
+
+    tbody.innerHTML = '';
+    if (preOrders.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color: var(--text-muted); padding: 18px;">No pre-orders recorded for this event yet. Share the Public Booking Link to receive orders!</td></tr>`;
+      return;
+    }
+
+    preOrders.forEach(p => {
+      const isFulfilled = p.status === 'FULFILLED';
+      const isPaid = p.paymentType === 'PAID';
+      const isCourier = (p.deliveryMethod || '').toUpperCase() === 'COURIER';
+      const amt = p.totalAmount || ((p.copies || 1) * (event.unitPrice || 100));
+      const tr = document.createElement('tr');
+
+      tr.innerHTML = `
+        <td><strong class="font-mono">${p.token}</strong></td>
+        <td><strong>${p.buyerName || '--'}</strong></td>
+        <td class="font-mono">${p.phone || '--'}</td>
+        <td><strong>${p.copies}</strong> • ₹${amt.toLocaleString('en-IN')}</td>
+        <td style="font-size: 0.8rem;">
+          <span class="stock-pill" style="font-size: 0.7rem; ${isCourier ? 'background: rgba(0, 102, 255, 0.12); color: #0066FF;' : ''}">
+            ${isCourier ? '🚚 COURIER' : '🏪 PICKUP'}
+          </span>
+          ${isCourier && p.address ? `<div style="margin-top: 3px; color: var(--text-secondary); max-width: 220px;">${p.address}${p.pincode ? ' - ' + p.pincode : ''}</div>` : ''}
+        </td>
+        <td style="font-size: 0.8rem;">
+          <span class="${isPaid ? 'pill-already-paid' : 'pill-pay-pickup'}">${isPaid ? 'Paid UPI' : 'Pay on Pickup'}</span>
+          ${p.utrRef ? `<div class="font-mono" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">UTR: ${p.utrRef}</div>` : ''}
+        </td>
+        <td>
+          <span class="stock-pill" style="${isFulfilled ? 'background: #ECFDF5; color: #059669;' : 'background: #FFFBEB; color: #D97706;'}">
+            ${isFulfilled ? '✓ DELIVERED' : 'PENDING'}
+          </span>
+        </td>
+        <td>
+          <button type="button" class="btn-pill btn-pill-subtle btn-admin-po-action" style="padding: 4px 10px; font-size: 0.76rem;">
+            ${isFulfilled ? '👁️ View' : '✓ Handover'}
+          </button>
+        </td>
+      `;
+
+      const actBtn = tr.querySelector('.btn-admin-po-action');
+      if (actBtn) {
+        actBtn.addEventListener('click', () => openPreOrderHandoverModal(p));
+      }
+
       tbody.appendChild(tr);
     });
   }
@@ -3707,15 +4260,84 @@
         const modalId = btn.dataset.closeModal;
         const m = document.getElementById(modalId);
         if (m) m.classList.add('hidden');
+        if (modalId === 'modal-qr-scanner') {
+          stopQrScanner();
+        }
       });
     });
 
     // Close on overlay backdrop click
     document.querySelectorAll('.modal-overlay').forEach(modal => {
       modal.addEventListener('click', (e) => {
-        if (e.target === modal) modal.classList.add('hidden');
+        if (e.target === modal) {
+          modal.classList.add('hidden');
+          if (modal.id === 'modal-qr-scanner') {
+            stopQrScanner();
+          }
+        }
       });
     });
+
+    // Manual Token Lookup inside QR Scanner modal
+    const btnManualLookup = document.getElementById('btn-qr-manual-lookup');
+    const manualTokenInput = document.getElementById('qr-manual-token-input');
+    if (btnManualLookup && manualTokenInput) {
+      btnManualLookup.addEventListener('click', async () => {
+        const val = manualTokenInput.value.trim();
+        if (!val) {
+          showToast('Please enter a Token ID', 'error');
+          manualTokenInput.focus();
+          return;
+        }
+        await stopQrScanner();
+        const scannerModal = document.getElementById('modal-qr-scanner');
+        if (scannerModal) scannerModal.classList.add('hidden');
+        await lookupAndOpenPreOrder(val);
+      });
+      manualTokenInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          btnManualLookup.click();
+        }
+      });
+    }
+
+    // 1-Tap Pre-Order Handover Modal Handlers
+    const btnPoCash = document.getElementById('btn-po-collect-cash');
+    const btnPoUpi = document.getElementById('btn-po-collect-upi');
+    if (btnPoCash) {
+      btnPoCash.addEventListener('click', () => {
+        state.activeHandoverCollectMode = 'CASH';
+        btnPoCash.classList.add('active');
+        if (btnPoUpi) btnPoUpi.classList.remove('active');
+      });
+    }
+    if (btnPoUpi) {
+      btnPoUpi.addEventListener('click', () => {
+        state.activeHandoverCollectMode = 'UPI';
+        btnPoUpi.classList.add('active');
+        if (btnPoCash) btnPoCash.classList.remove('active');
+      });
+    }
+
+    const btnConfirmPoHandover = document.getElementById('btn-confirm-preorder-handover');
+    if (btnConfirmPoHandover) {
+      btnConfirmPoHandover.addEventListener('click', () => {
+        const po = state.activeHandoverPreOrder;
+        if (!po) return;
+        const adminCounterSelect = document.getElementById('po-handover-admin-counter-select');
+        const overrideCounterId = (state.currentView === 'admin' || !state.counterId)
+          ? (adminCounterSelect ? adminCounterSelect.value : null)
+          : state.counterId;
+
+        const ok = handleFulfillPreOrder(po, overrideCounterId, state.activeHandoverCollectMode || 'CASH');
+        if (ok) {
+          const modal = document.getElementById('modal-preorder-handover');
+          if (modal) modal.classList.add('hidden');
+          state.activeHandoverPreOrder = null;
+        }
+      });
+    }
   }
 
   // --- 5. Platform Owner Portal (Safwan Exclusive Console) ---
@@ -4474,11 +5096,456 @@
     });
   }
 
+  // --- Public WhatsApp Pre-Order Booking Mode (?book=EVENT_KEY) ---
+  async function enterPublicBookingMode(rawKey) {
+    const cleanKey = String(rawKey || '').trim().toUpperCase();
+    state.eventKey = cleanKey;
+    navigateTo('public-booking');
+
+    const elLoading = document.getElementById('public-booking-loading');
+    const elError = document.getElementById('public-booking-error');
+    const elErrorMsg = document.getElementById('public-booking-error-msg');
+    const elFormCard = document.getElementById('public-booking-form-card');
+    const elPassCard = document.getElementById('public-digital-pass');
+
+    if (elLoading) elLoading.classList.remove('hidden');
+    if (elError) elError.classList.add('hidden');
+    if (elFormCard) elFormCard.classList.add('hidden');
+    if (elPassCard) elPassCard.classList.add('hidden');
+
+    // Fetch live event doc from Firestore first if online so public visitors get latest pricing/UPI
+    let event = CS_Store.getEvent(cleanKey);
+    if (window.CS_Firebase && window.CS_Firebase.isReady && typeof window.CS_Firebase.fetchEventOnce === 'function') {
+      try {
+        const cloudEv = await window.CS_Firebase.fetchEventOnce(cleanKey);
+        if (cloudEv) {
+          CS_Store.updateEventFromCloud(cleanKey, cloudEv);
+          event = CS_Store.getEvent(cleanKey);
+        }
+      } catch (e) {}
+    }
+
+    if (elLoading) elLoading.classList.add('hidden');
+
+    if (!event) {
+      if (elError) elError.classList.remove('hidden');
+      if (elErrorMsg) {
+        elErrorMsg.textContent = `No active event found for key "${cleanKey}". Please verify the booking link shared on WhatsApp.`;
+      }
+      return;
+    }
+
+    if (elFormCard) elFormCard.classList.remove('hidden');
+
+    // Populate Event Header
+    const unitPrice = Number(event.unitPrice) || 100;
+    const elEvName = document.getElementById('pub-event-name');
+    const elBookTitle = document.getElementById('pub-book-title');
+    const elUnitPrice = document.getElementById('pub-unit-price');
+    if (elEvName) elEvName.textContent = event.name || cleanKey;
+    if (elBookTitle) elBookTitle.textContent = event.bookTitle || 'Festival Edition Book';
+    if (elUnitPrice) elUnitPrice.textContent = `₹${unitPrice.toLocaleString('en-IN')}`;
+
+    const firstCounter = (event.counters && event.counters.length > 0) ? event.counters[0] : null;
+    const upiId = (event.upiId) || (firstCounter && firstCounter.upiId) || 'countersync@upi';
+    const payeeName = (firstCounter && (firstCounter.upiName || firstCounter.name)) || event.name || 'CounterSync';
+
+    // Public Form Reactive State
+    let pubQty = 1;
+    let isCustomQty = false;
+    let pubDelivery = 'PICKUP';
+    let pubPayType = 'PAID';
+
+    const elTotalDisplay = document.getElementById('pub-total-amount-display');
+    const elQrPayAmount = document.getElementById('pub-qr-pay-amount');
+    const elUpiPill = document.getElementById('pub-upi-id-pill');
+    const elUpiAppLink = document.getElementById('pub-upi-app-link');
+    const elQrRender = document.getElementById('pub-upi-qr-render');
+    const elCustomWrap = document.getElementById('pub-custom-qty-wrap');
+    const elCustomInput = document.getElementById('pub-custom-qty-input');
+    const elCourierFields = document.getElementById('pub-courier-fields');
+    const elUpiPanel = document.getElementById('pub-upi-qr-panel');
+    const elRlBanner = document.getElementById('pub-rate-limit-banner');
+
+    function getActivePubQty() {
+      if (isCustomQty && elCustomInput) {
+        return Math.max(1, parseInt(elCustomInput.value, 10) || 1);
+      }
+      return pubQty;
+    }
+
+    function refreshPublicTotalsAndQr() {
+      const qty = getActivePubQty();
+      const total = qty * unitPrice;
+      if (elTotalDisplay) elTotalDisplay.textContent = `₹${total.toLocaleString('en-IN')}`;
+      if (elQrPayAmount) elQrPayAmount.textContent = `₹${total.toLocaleString('en-IN')}`;
+      if (elUpiPill) elUpiPill.textContent = upiId;
+
+      const note = `${cleanKey} PreOrder (${qty} copies)`;
+      const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(payeeName)}&am=${total.toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
+      if (elUpiAppLink) elUpiAppLink.href = upiUri;
+
+      if (pubPayType === 'PAID' && elQrRender) {
+        elQrRender.innerHTML = '';
+        if (typeof QRCode !== 'undefined') {
+          try {
+            new QRCode(elQrRender, {
+              text: upiUri,
+              width: 190,
+              height: 190,
+              colorDark: '#0B132B',
+              colorLight: '#FFFFFF',
+              correctLevel: QRCode.CorrectLevel ? QRCode.CorrectLevel.M : 0
+            });
+          } catch (e) {
+            elQrRender.innerHTML = `<div style="padding:12px; font-size:0.82rem;">Pay to UPI: <strong>${upiId}</strong></div>`;
+          }
+        }
+      }
+    }
+
+    // Quantity buttons (+1, +2, +5, Custom)
+    document.querySelectorAll('.pub-qty-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.pub-qty-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const val = btn.dataset.pubQty;
+        if (val === 'CUSTOM') {
+          isCustomQty = true;
+          if (elCustomWrap) elCustomWrap.classList.remove('hidden');
+          if (elCustomInput) elCustomInput.focus();
+        } else {
+          isCustomQty = false;
+          pubQty = parseInt(val, 10) || 1;
+          if (elCustomWrap) elCustomWrap.classList.add('hidden');
+        }
+        refreshPublicTotalsAndQr();
+      });
+    });
+
+    if (elCustomInput) {
+      elCustomInput.addEventListener('input', refreshPublicTotalsAndQr);
+    }
+    const btnMinus = document.getElementById('btn-pub-qty-minus');
+    const btnPlus = document.getElementById('btn-pub-qty-plus');
+    if (btnMinus && elCustomInput) {
+      btnMinus.addEventListener('click', () => {
+        const cur = parseInt(elCustomInput.value, 10) || 1;
+        if (cur > 1) {
+          elCustomInput.value = cur - 1;
+          refreshPublicTotalsAndQr();
+        }
+      });
+    }
+    if (btnPlus && elCustomInput) {
+      btnPlus.addEventListener('click', () => {
+        const cur = parseInt(elCustomInput.value, 10) || 1;
+        if (cur < 500) {
+          elCustomInput.value = cur + 1;
+          refreshPublicTotalsAndQr();
+        }
+      });
+    }
+
+    // Delivery mode toggle
+    const btnPickup = document.getElementById('btn-pub-delivery-pickup');
+    const btnCourier = document.getElementById('btn-pub-delivery-courier');
+    if (btnPickup && btnCourier) {
+      btnPickup.addEventListener('click', () => {
+        pubDelivery = 'PICKUP';
+        btnPickup.classList.add('active');
+        btnCourier.classList.remove('active');
+        if (elCourierFields) elCourierFields.classList.add('hidden');
+      });
+      btnCourier.addEventListener('click', () => {
+        pubDelivery = 'COURIER';
+        btnCourier.classList.add('active');
+        btnPickup.classList.remove('active');
+        if (elCourierFields) elCourierFields.classList.remove('hidden');
+      });
+    }
+
+    // Payment mode toggle
+    const btnPayUpi = document.getElementById('btn-pub-pay-upi');
+    const btnPayPickup = document.getElementById('btn-pub-pay-pickup');
+    if (btnPayUpi && btnPayPickup) {
+      btnPayUpi.addEventListener('click', () => {
+        pubPayType = 'PAID';
+        btnPayUpi.classList.add('active');
+        btnPayPickup.classList.remove('active');
+        if (elUpiPanel) elUpiPanel.classList.remove('hidden');
+        refreshPublicTotalsAndQr();
+      });
+      btnPayPickup.addEventListener('click', () => {
+        pubPayType = 'PAY_ON_PICKUP';
+        btnPayPickup.classList.add('active');
+        btnPayUpi.classList.remove('active');
+        if (elUpiPanel) elUpiPanel.classList.add('hidden');
+      });
+    }
+
+    refreshPublicTotalsAndQr();
+
+    // Spam / Duplicate-Submission Rate Limiter Helper
+    const RL_STORAGE_KEY = 'countersync_public_po_rl_v1';
+    function checkPublicRateLimit(phone, qty, delivery) {
+      try {
+        const now = Date.now();
+        const raw = localStorage.getItem(RL_STORAGE_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        const recent = list.filter(item => (now - item.ts) < 10 * 60 * 1000);
+        localStorage.setItem(RL_STORAGE_KEY, JSON.stringify(recent));
+
+        // 1. Duplicate order within 10 minutes
+        const dup = recent.find(item =>
+          item.eventKey === cleanKey &&
+          item.phone === phone &&
+          item.copies === qty &&
+          item.delivery === delivery
+        );
+        if (dup) {
+          return `Duplicate order blocked: A pre-order for WhatsApp ${phone} (${qty} copies) was already submitted (Token: ${dup.token}).`;
+        }
+
+        // 2. Cooldown within 45 seconds from same browser to stop spam bursts
+        const lastAny = recent.find(item => item.eventKey === cleanKey && (now - item.ts) < 45 * 1000);
+        if (lastAny) {
+          const waitSec = Math.ceil((45 * 1000 - (now - lastAny.ts)) / 1000);
+          return `Please wait ${waitSec}s before submitting another pre-order to prevent duplicate entries.`;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    function recordPublicRateLimit(phone, qty, delivery, token) {
+      try {
+        const now = Date.now();
+        const raw = localStorage.getItem(RL_STORAGE_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        const recent = list.filter(item => (now - item.ts) < 10 * 60 * 1000);
+        recent.unshift({ eventKey: cleanKey, phone, copies: qty, delivery, token, ts: now });
+        localStorage.setItem(RL_STORAGE_KEY, JSON.stringify(recent));
+      } catch (e) {}
+    }
+
+    function showDigitalPass(preOrder) {
+      if (elFormCard) elFormCard.classList.add('hidden');
+      if (elPassCard) elPassCard.classList.remove('hidden');
+
+      const passEvName = document.getElementById('pass-event-name');
+      const passBook = document.getElementById('pass-book-title');
+      const passToken = document.getElementById('pass-token-id');
+      const passQrBox = document.getElementById('pass-qr-render');
+      const passBuyer = document.getElementById('pass-buyer-name');
+      const passPhone = document.getElementById('pass-buyer-phone');
+      const passQtyTotal = document.getElementById('pass-qty-total');
+      const passDelivery = document.getElementById('pass-delivery-mode');
+      const passAddrRow = document.getElementById('pass-address-row');
+      const passAddr = document.getElementById('pass-delivery-address');
+      const passPay = document.getElementById('pass-payment-status');
+      const btnWa = document.getElementById('btn-pass-send-whatsapp');
+
+      if (passEvName) passEvName.textContent = event.name || cleanKey;
+      if (passBook) passBook.textContent = event.bookTitle || 'Official Pre-Order Pass';
+      if (passToken) passToken.textContent = preOrder.token;
+      if (passBuyer) passBuyer.textContent = preOrder.buyerName;
+      if (passPhone) passPhone.textContent = preOrder.phone;
+      if (passQtyTotal) passQtyTotal.textContent = `${preOrder.copies} ${preOrder.copies === 1 ? 'copy' : 'copies'} • ₹${preOrder.totalAmount.toLocaleString('en-IN')}`;
+      if (passDelivery) passDelivery.textContent = preOrder.deliveryMethod === 'COURIER' ? '🚚 Courier Delivery' : '🏪 Counter Pickup';
+
+      if (passAddrRow && passAddr) {
+        if (preOrder.deliveryMethod === 'COURIER' && preOrder.address) {
+          passAddrRow.classList.remove('hidden');
+          passAddr.textContent = `${preOrder.address} (PIN: ${preOrder.pincode})`;
+        } else {
+          passAddrRow.classList.add('hidden');
+        }
+      }
+
+      if (passPay) {
+        passPay.textContent = preOrder.paymentType === 'PAID'
+          ? `✓ Paid via UPI (Ref: ${preOrder.utrRef})`
+          : `Pay ₹${preOrder.totalAmount} at Counter`;
+      }
+
+      // Generate QR Pass Payload: CS_PO|EVENT_KEY|TOKEN
+      const qrPayload = `CS_PO|${cleanKey}|${preOrder.token}`;
+      if (passQrBox) {
+        passQrBox.innerHTML = '';
+        if (typeof QRCode !== 'undefined') {
+          try {
+            new QRCode(passQrBox, {
+              text: qrPayload,
+              width: 196,
+              height: 196,
+              colorDark: '#0B132B',
+              colorLight: '#FFFFFF',
+              correctLevel: QRCode.CorrectLevel ? QRCode.CorrectLevel.M : 0
+            });
+          } catch (e) {
+            passQrBox.textContent = qrPayload;
+          }
+        }
+      }
+
+      // Build WhatsApp Share / Save Message
+      if (btnWa) {
+        const lines = [
+          `*${event.name || cleanKey} — Book Pre-Order Pass*`,
+          `Token ID: *${preOrder.token}*`,
+          `Name: ${preOrder.buyerName}`,
+          `WhatsApp: ${preOrder.phone}`,
+          `Copies: ${preOrder.copies} (Total: ₹${preOrder.totalAmount})`,
+          `Mode: ${preOrder.deliveryMethod === 'COURIER' ? 'Courier Delivery' : 'Counter Pickup'}`,
+          preOrder.deliveryMethod === 'COURIER' ? `Address: ${preOrder.address} - PIN ${preOrder.pincode}` : null,
+          `Payment: ${preOrder.paymentType === 'PAID' ? 'Paid UPI (UTR: ' + preOrder.utrRef + ')' : 'Pay on Pickup (₹' + preOrder.totalAmount + ')'}`,
+          ``,
+          `Pass Code: ${qrPayload}`
+        ].filter(Boolean);
+        btnWa.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(lines.join('\n'))}`;
+      }
+
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    // Form Submit Handler
+    const formPublic = document.getElementById('form-public-booking');
+    const btnSubmitPublic = document.getElementById('btn-submit-public-booking');
+    let isSubmitting = false;
+
+    if (formPublic) {
+      formPublic.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (isSubmitting) return;
+        if (elRlBanner) elRlBanner.classList.add('hidden');
+
+        const buyerName = (document.getElementById('pub-buyer-name')?.value || '').trim();
+        const rawPhone = (document.getElementById('pub-buyer-phone')?.value || '').replace(/\D/g, '');
+        const qty = getActivePubQty();
+        const address = (document.getElementById('pub-courier-address')?.value || '').trim();
+        const pincode = (document.getElementById('pub-courier-pincode')?.value || '').replace(/\D/g, '');
+        const utrRef = (document.getElementById('pub-utr-ref')?.value || '').trim();
+
+        if (!buyerName) {
+          showToast('Please enter your full name', 'error');
+          document.getElementById('pub-buyer-name')?.focus();
+          return;
+        }
+        if (!/^\d{10}$/.test(rawPhone)) {
+          showToast('Please enter a valid 10-digit WhatsApp number', 'error');
+          document.getElementById('pub-buyer-phone')?.focus();
+          return;
+        }
+        if (pubDelivery === 'COURIER') {
+          if (address.length < 8) {
+            showToast('Please enter your complete courier delivery address', 'error');
+            document.getElementById('pub-courier-address')?.focus();
+            return;
+          }
+          if (!/^\d{6}$/.test(pincode)) {
+            showToast('Please enter a valid 6-digit PIN code', 'error');
+            document.getElementById('pub-courier-pincode')?.focus();
+            return;
+          }
+        }
+        if (pubPayType === 'PAID' && utrRef.length < 6) {
+          showToast('Please enter your UPI UTR / Transaction Reference ID after payment', 'error');
+          document.getElementById('pub-utr-ref')?.focus();
+          return;
+        }
+
+        const rlError = checkPublicRateLimit(rawPhone, qty, pubDelivery);
+        if (rlError) {
+          if (elRlBanner) {
+            elRlBanner.textContent = rlError;
+            elRlBanner.classList.remove('hidden');
+          }
+          CS_Audio.alertWarning();
+          showToast(rlError, 'error');
+          return;
+        }
+
+        isSubmitting = true;
+        const origLabel = btnSubmitPublic ? btnSubmitPublic.innerHTML : '';
+        if (btnSubmitPublic) {
+          btnSubmitPublic.disabled = true;
+          btnSubmitPublic.innerHTML = '<span>Saving Booking & Generating Pass...</span>';
+        }
+
+        try {
+          const { preOrder } = CS_Store.addPublicPreOrder({
+            eventKey: cleanKey,
+            buyerName,
+            phone: rawPhone,
+            copies: qty,
+            deliveryMethod: pubDelivery,
+            address,
+            pincode,
+            paymentType: pubPayType,
+            utrRef
+          });
+
+          if (window.CS_Firebase && window.CS_Firebase.isReady && typeof window.CS_Firebase.submitPublicPreOrder === 'function') {
+            await window.CS_Firebase.submitPublicPreOrder(cleanKey, preOrder);
+          }
+
+          recordPublicRateLimit(rawPhone, qty, pubDelivery, preOrder.token);
+          CS_Audio.handshakeSuccess();
+          showToast(`Pre-Order Confirmed! Token: ${preOrder.token}`, 'success');
+          showDigitalPass(preOrder);
+        } catch (err) {
+          CS_Audio.alertWarning();
+          showToast(err.message || 'Could not save pre-order. Please try again.', 'error');
+        } finally {
+          isSubmitting = false;
+          if (btnSubmitPublic) {
+            btnSubmitPublic.disabled = false;
+            btnSubmitPublic.innerHTML = origLabel;
+          }
+        }
+      });
+    }
+
+    // Book Another Order button on Pass
+    const btnBookAnother = document.getElementById('btn-pass-book-another');
+    if (btnBookAnother) {
+      btnBookAnother.addEventListener('click', () => {
+        if (formPublic) formPublic.reset();
+        pubQty = 1;
+        isCustomQty = false;
+        pubDelivery = 'PICKUP';
+        pubPayType = 'PAID';
+        document.querySelectorAll('.pub-qty-btn').forEach(b => b.classList.toggle('active', b.dataset.pubQty === '1'));
+        if (elCustomWrap) elCustomWrap.classList.add('hidden');
+        if (btnPickup) btnPickup.classList.add('active');
+        if (btnCourier) btnCourier.classList.remove('active');
+        if (elCourierFields) elCourierFields.classList.add('hidden');
+        if (btnPayUpi) btnPayUpi.classList.add('active');
+        if (btnPayPickup) btnPayPickup.classList.remove('active');
+        if (elUpiPanel) elUpiPanel.classList.remove('hidden');
+        if (elRlBanner) elRlBanner.classList.add('hidden');
+        refreshPublicTotalsAndQr();
+        if (elPassCard) elPassCard.classList.add('hidden');
+        if (elFormCard) elFormCard.classList.remove('hidden');
+      });
+    }
+  }
+
   // --- App Initialization Bootstrapper ---
   async function init() {
     try {
       cacheDOMElements();
       initTheme();
+
+      // Check for isolated Public WhatsApp Pre-Order URL (?book=EVENT_KEY) FIRST
+      const urlParams = new URLSearchParams(window.location.search);
+      const bookParam = urlParams.get('book');
+      if (bookParam && bookParam.trim()) {
+        registerServiceWorker();
+        await enterPublicBookingMode(bookParam);
+        return;
+      }
+
       initGateway();
       initPOSWorkspace();
       initStockRoomWorkspace();

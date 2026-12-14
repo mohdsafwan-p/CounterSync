@@ -287,6 +287,54 @@
     },
 
     /**
+     * Fetch a single event document once from Firestore (for Public Pre-Order Booking page).
+     */
+    async fetchEventOnce(eventKey) {
+      if (!isInitialized || !db || isDummyConfig || !eventKey) {
+        return null;
+      }
+      const cleanKey = String(eventKey).toUpperCase().trim();
+      try {
+        const snap = await db.collection('events').doc(cleanKey).get();
+        return snap.exists ? snap.data() : null;
+      } catch (err) {
+        console.warn(`[CounterSync Firebase] Fetch event error for ${cleanKey}:`, err.message);
+        return null;
+      }
+    },
+
+    /**
+     * Atomically append a public WhatsApp pre-order to Firestore events/{eventKey}.preOrders
+     * using arrayUnion so concurrent customer bookings never overwrite counter transactions.
+     */
+    async submitPublicPreOrder(eventKey, preOrder) {
+      if (!isInitialized || !db || isDummyConfig || !eventKey || !preOrder) {
+        return false;
+      }
+      const cleanKey = String(eventKey).toUpperCase().trim();
+      const cleanOrder = JSON.parse(JSON.stringify(preOrder));
+      try {
+        const docRef = db.collection('events').doc(cleanKey);
+        const snap = await docRef.get();
+        if (snap.exists) {
+          await docRef.update({
+            preOrders: firebase.firestore.FieldValue.arrayUnion(cleanOrder),
+            cloudLastUpdated: new Date().toISOString()
+          });
+        } else {
+          await docRef.set({
+            preOrders: [cleanOrder],
+            cloudLastUpdated: new Date().toISOString()
+          }, { merge: true });
+        }
+        return true;
+      } catch (err) {
+        console.warn(`[CounterSync Firebase] Public pre-order cloud write error for ${cleanKey}:`, err.message);
+        return false;
+      }
+    },
+
+    /**
      * Listen in real-time to all hosted events across the platform.
      * Streams all active events to the Owner Portal so running events are listed dynamically.
      */
