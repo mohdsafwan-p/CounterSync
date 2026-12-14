@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800;900&family=Manjari:wght@400;700&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Bulletproof Standalone CSS -->
-  <link rel="stylesheet" href="./css/style.css?v=24">
+  <link rel="stylesheet" href="./css/style.css?v=25">
 </head>
 <body>
   <div id="app">
@@ -1214,46 +1214,6 @@
           </div>
         </div>
 
-        <!-- Security & Screen Lock Controls (Requirement 7) -->
-        <div class="owner-server-ctrl-card">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-            <div>
-              <h3 style="font-size: 1.05rem; font-weight: 800; margin: 0; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
-                <span>🔒</span> Security PIN & Inactivity Screen Lock
-              </h3>
-              <p style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 3px;">
-                Protect owner console from unauthorized eyes. Lock pop-up requires your PIN to resume.
-              </p>
-            </div>
-            <button type="button" id="btn-owner-manual-lock" class="btn-pill" style="background: rgba(0, 102, 255, 0.12); color: #0066FF; border: 1px solid rgba(0, 102, 255, 0.3); font-size: 0.82rem; padding: 6px 14px; font-weight: 800;">
-              🔒 Lock Console Now
-            </button>
-          </div>
-
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; align-items: end;">
-            <div>
-              <label class="input-label" for="owner-security-pin-input">Owner Security PIN</label>
-              <div style="display: flex; gap: 8px;">
-                <input type="password" id="owner-security-pin-input" class="access-key-input font-mono" maxlength="6" placeholder="••••" value="3130" style="height: 40px; font-size: 1.1rem; text-align: center;">
-                <button type="button" id="btn-save-owner-pin" class="btn-pill btn-pill-primary" style="padding: 0 14px; height: 40px; font-size: 0.82rem; white-space: nowrap;">
-                  Save PIN
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label class="input-label" for="select-owner-lock-timer">Auto-Lock Timer</label>
-              <select id="select-owner-lock-timer" class="date-select" style="width: 100%; height: 40px; font-size: 0.85rem;">
-                <option value="60">1 Minute Inactivity</option>
-                <option value="120">2 Minutes Inactivity</option>
-                <option value="180" selected>3 Minutes Inactivity (Default)</option>
-                <option value="300">5 Minutes Inactivity</option>
-                <option value="0">Disabled (Never Lock)</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
         <!-- Owner Tabs -->
         <div class="owner-tab-nav">
           <button class="owner-tab-btn active" data-owner-tab="inbox" id="tab-btn-owner-inbox">
@@ -2128,6 +2088,15 @@
         <button id="btn-submit-unlock" class="btn-complete-sale" style="height: 50px;">
           Unlock Workspace Desk
         </button>
+
+        <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border-subtle);">
+          <p style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 10px;">
+            Forgot your PIN? Log out to return to the home screen.
+          </p>
+          <button type="button" id="btn-lockout-logout" class="btn-pill btn-pill-subtle" style="width: 100%; height: 44px; justify-content: center; font-weight: 700; color: #EF4444; border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.08);">
+            ← Logout & Return to Home
+          </button>
+        </div>
       </div>
     </div>
 
@@ -2144,7 +2113,7 @@
   <script src="./js/firebase-config.js?v=20"></script>
   <script src="./js/qrcode.js?v=20"></script>
   <script src="./js/seed.js?v=20"></script>
-  <script src="./js/store.js?v=24"></script>
-  <script src="./js/app.js?v=24"></script>
+  <script src="./js/store.js?v=25"></script>
+  <script src="./js/app.js?v=25"></script>
 </body>
 </html>

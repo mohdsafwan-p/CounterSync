@@ -289,6 +289,7 @@
     el.lockoutScreen = document.getElementById('lockout-screen');
     el.inputUnlockPin = document.getElementById('input-unlock-pin');
     el.btnSubmitUnlock = document.getElementById('btn-submit-unlock');
+    el.btnLockoutLogout = document.getElementById('btn-lockout-logout');
   }
 
   // --- Real-time Sync Indicator State Helper ---
@@ -311,12 +312,15 @@
     }
   }
 
-  // Helper: check if active workspace is an approved live/hosted workspace
+  // Helper: check if active workspace is an approved live/hosted workspace (PIN lock enabled)
   function isLiveHostedWorkspace() {
-    if (state.currentView === 'landing' || state.currentView === 'host-request' || state.currentView === 'rental-status') {
+    if (state.currentView === 'landing' || state.currentView === 'host-request' || state.currentView === 'rental-status' || state.currentView === 'owner-portal') {
       return false;
     }
-    if (state.currentView === 'pos' || state.currentView === 'stockroom' || state.currentView === 'owner-portal') {
+    if (state.role === 'OWNER') {
+      return false;
+    }
+    if (state.currentView === 'pos' || state.currentView === 'stockroom') {
       return true;
     }
     if (state.currentView === 'admin') {
@@ -382,8 +386,7 @@
     if (el.viewRentalStatus) el.viewRentalStatus.classList.toggle('hidden', viewName !== 'rental-status');
 
     // Quick lock & timer visibility: ONLY show when live/hosted event is active
-    const isOwnerTimerDisabled = (viewName === 'owner-portal' && CS_Store.getOwnerLockTimer && CS_Store.getOwnerLockTimer() === 0);
-    const showLockControls = isLiveHosted && !isOwnerTimerDisabled;
+    const showLockControls = isLiveHosted;
 
     el.btnQuickLock.classList.toggle('hidden', !showLockControls);
     el.idleTimerDisplay.classList.toggle('hidden', !showLockControls);
@@ -444,19 +447,12 @@
   // --- Inactivity Auto-Lock (Configurable Idle Timer) ---
   function startIdleTimer() {
     stopIdleTimer();
-    // Requirement 1: Only activate timer after event has been approved and is live/hosted
+    // Requirement 1: Only activate timer after event has been approved and is live/hosted (never for Owner Console)
     if (!isLiveHostedWorkspace()) {
       return;
     }
 
-    let duration = 180; // 3 minutes default
-    if (state.currentView === 'owner-portal' || state.role === 'OWNER') {
-      duration = CS_Store.getOwnerLockTimer ? CS_Store.getOwnerLockTimer() : 180;
-      if (duration === 0) {
-        if (el.idleSeconds) el.idleSeconds.textContent = 'OFF';
-        return; // Auto-lock disabled for Owner Console
-      }
-    }
+    const duration = 180; // 3 minutes default
     state.idleSecondsRemaining = duration;
     updateIdleDisplay();
 
@@ -478,16 +474,11 @@
   }
 
   function resetIdleActivity() {
-    // Requirement 1: Do not reset or track idle activity when in 'Under Review' or 'Pending Request'
+    // Requirement 1: Do not reset or track idle activity when in 'Under Review', 'Pending Request', or Owner Portal
     if (!isLiveHostedWorkspace() || el.lockoutScreen.classList.contains('active')) {
       return;
     }
-    let duration = 180;
-    if (state.currentView === 'owner-portal' || state.role === 'OWNER') {
-      duration = CS_Store.getOwnerLockTimer ? CS_Store.getOwnerLockTimer() : 180;
-      if (duration === 0) return;
-    }
-    state.idleSecondsRemaining = duration;
+    state.idleSecondsRemaining = 180;
     updateIdleDisplay();
   }
 
@@ -498,7 +489,7 @@
   }
 
   function lockWorkspace(isRelaunch = false) {
-    // Requirement 1: Never trigger lockout screen when in 'Under Review' or 'Pending Request' status
+    // Never trigger PIN lockout screen on Owner Portal (Google login only) or 'Under Review' / 'Pending Request' status
     if (!isLiveHostedWorkspace()) {
       return;
     }
@@ -515,12 +506,7 @@
     const lockoutHint = document.getElementById('lockout-pin-hint');
     const unlockBtn = document.getElementById('btn-submit-unlock');
 
-    if (state.currentView === 'owner-portal' || state.role === 'OWNER') {
-      if (lockoutTitle) lockoutTitle.textContent = 'Owner Console Locked';
-      if (lockoutDesc) lockoutDesc.textContent = isRelaunch ? 'Enter Owner PIN to unlock console.' : 'Platform Owner security lock. Enter Owner PIN to resume.';
-      if (lockoutHint) lockoutHint.textContent = 'Authorized: safwanvgd313@gmail.com';
-      if (unlockBtn) unlockBtn.textContent = 'Unlock Owner Console';
-    } else if (state.currentView === 'pos' || state.role === 'POS') {
+    if (state.currentView === 'pos' || state.role === 'POS') {
       const counter = (event && state.counterId) ? CS_Store.getCounter(state.eventKey, state.counterId) : null;
       const counterName = counter ? counter.name : 'Sales Counter';
       if (lockoutTitle) lockoutTitle.textContent = `${counterName} Locked`;
@@ -557,6 +543,27 @@
     }
   }
 
+  async function handleLockoutLogout() {
+    if (!confirm('Forgot PIN? Log out of this workspace and return to the Home screen?')) {
+      return;
+    }
+    stopIdleTimer();
+    if (el.lockoutScreen) {
+      el.lockoutScreen.classList.add('hidden');
+      el.lockoutScreen.classList.remove('active');
+    }
+    if (el.inputUnlockPin) el.inputUnlockPin.value = '';
+    if (window.CS_Firebase && typeof window.CS_Firebase.signOut === 'function') {
+      try { await window.CS_Firebase.signOut(); } catch (e) {}
+    }
+    CS_Store.clearSession();
+    state.role = null;
+    state.counterId = null;
+    state.currentUser = null;
+    navigateTo('landing');
+    showToast('Logged out. Returned to Home gateway.', 'info');
+  }
+
   function unlockWorkspace() {
     const enteredPin = el.inputUnlockPin.value.trim();
     const event = CS_Store.getEvent(state.eventKey);
@@ -564,13 +571,7 @@
     let valid = false;
     let expectedRoleName = '';
 
-    if (state.currentView === 'owner-portal' || state.role === 'OWNER') {
-      expectedRoleName = 'Owner Console';
-      const ownerPin = CS_Store.getOwnerPin ? CS_Store.getOwnerPin() : '3130';
-      if (enteredPin === String(ownerPin)) {
-        valid = true;
-      }
-    } else if (state.currentView === 'pos' || state.role === 'POS') {
+    if (state.currentView === 'pos' || state.role === 'POS') {
       if (!event) return;
       const counter = state.counterId ? CS_Store.getCounter(state.eventKey, state.counterId) : null;
       expectedRoleName = counter ? counter.name : 'Sales Counter';
@@ -953,6 +954,7 @@
     if (el.btnQuickLock) el.btnQuickLock.addEventListener('click', lockWorkspace);
     if (el.btnManualLock) el.btnManualLock.addEventListener('click', lockWorkspace);
     if (el.btnSubmitUnlock) el.btnSubmitUnlock.addEventListener('click', unlockWorkspace);
+    if (el.btnLockoutLogout) el.btnLockoutLogout.addEventListener('click', handleLockoutLogout);
     if (el.inputUnlockPin) {
       el.inputUnlockPin.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') unlockWorkspace();
@@ -4113,50 +4115,6 @@
       });
     }
 
-    // Screen Lock Timer & Owner Security PIN Settings (Requirement 7)
-    const pinInput = document.getElementById('owner-security-pin-input');
-    const btnSavePin = document.getElementById('btn-save-owner-pin');
-    const timerSelect = document.getElementById('select-owner-lock-timer');
-    const btnManualLock = document.getElementById('btn-owner-manual-lock');
-
-    if (pinInput && CS_Store.getOwnerPin) {
-      pinInput.value = CS_Store.getOwnerPin();
-    }
-    if (timerSelect && CS_Store.getOwnerLockTimer) {
-      timerSelect.value = String(CS_Store.getOwnerLockTimer());
-    }
-
-    if (btnSavePin) {
-      btnSavePin.addEventListener('click', () => {
-        const pin = (pinInput ? pinInput.value : '').trim();
-        if (!/^\d{4,8}$/.test(pin)) {
-          showToast('Owner Security PIN must be between 4 and 8 digits.', 'error');
-          if (pinInput) pinInput.focus();
-          return;
-        }
-        CS_Store.setOwnerPin(pin);
-        if (typeof CS_Audio !== 'undefined' && CS_Audio.handshakeSuccess) CS_Audio.handshakeSuccess();
-        showToast(`Owner Console Security PIN saved: ${pin}`, 'success');
-      });
-    }
-
-    if (timerSelect) {
-      timerSelect.addEventListener('change', () => {
-        const sec = parseInt(timerSelect.value, 10) || 0;
-        CS_Store.setOwnerLockTimer(sec);
-        if (typeof showToast === 'function') {
-          showToast(sec === 0 ? 'Owner Console auto-lock disabled.' : `Auto-lock timer set to ${sec / 60} min.`, 'info');
-        }
-        resetIdleActivity();
-      });
-    }
-
-    if (btnManualLock) {
-      btnManualLock.addEventListener('click', () => {
-        lockWorkspace();
-      });
-    }
-
     // Owner hero action buttons
     const btnManualGrant = document.getElementById('btn-owner-manual-grant');
     if (btnManualGrant) {
@@ -4177,8 +4135,11 @@
 
     const btnOwnerExit = document.getElementById('btn-owner-exit');
     if (btnOwnerExit) {
-      btnOwnerExit.addEventListener('click', () => {
+      btnOwnerExit.addEventListener('click', async () => {
         if (confirm('Exit Platform Owner Console and return to Brand Gateway?')) {
+          if (window.CS_Firebase && typeof window.CS_Firebase.signOut === 'function') {
+            try { await window.CS_Firebase.signOut(); } catch (e) {}
+          }
           CS_Store.clearSession();
           state.role = null;
           state.currentUser = null;
