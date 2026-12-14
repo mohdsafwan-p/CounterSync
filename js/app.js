@@ -5077,6 +5077,44 @@
     let isCustomQty = false;
     let pubDelivery = 'PICKUP';
     let pubPayType = 'PAID';
+    let draftToken = CS_Store.generatePreOrderToken(cleanKey, event.preOrders || []);
+
+    function buildPreOrderWhatsAppUrl(orderObj) {
+      const evName = event.name || cleanKey;
+      const isCourier = (orderObj.deliveryMethod || '').toUpperCase() === 'COURIER';
+      const deliveryStr = isCourier
+        ? `Courier Delivery${orderObj.address ? ' (' + orderObj.address + (orderObj.pincode ? ' - ' + orderObj.pincode : '') + ')' : ''}`
+        : 'Venue Pickup';
+      const paymentStr = orderObj.paymentType === 'PAID'
+        ? 'Paid via UPI'
+        : `Pay on Pickup (₹${orderObj.totalAmount})`;
+      const copiesStr = isCourier && orderObj.courierCharge > 0
+        ? `${orderObj.copies} (₹${orderObj.totalAmount} incl. ₹${orderObj.courierCharge} courier)`
+        : `${orderObj.copies} (₹${orderObj.totalAmount})`;
+
+      const lines = [
+        'Hi👋🏻',
+        `*New Book Pre-Order - ${evName}* 📚`,
+        '--------------------------------',
+        `*Token ID:* ${orderObj.token}`,
+        `*Name:* ${orderObj.buyerName}`,
+        `*Phone:* ${orderObj.phone}`,
+        `*Copies:* ${copiesStr}`,
+        `*Delivery:* ${deliveryStr}`,
+        `*Payment:* ${paymentStr}`,
+        '--------------------------------',
+        orderObj.paymentType === 'PAID'
+          ? '_(Please attach your payment screenshot below)_'
+          : '_(Please confirm my pre-order booking)_'
+      ];
+
+      const encodedMsg = encodeURIComponent(lines.join('\n'));
+      if (organizerWhatsapp && organizerWhatsapp.length >= 10) {
+        const fullWa = organizerWhatsapp.length === 10 ? `91${organizerWhatsapp}` : organizerWhatsapp;
+        return `https://wa.me/${fullWa}?text=${encodedMsg}`;
+      }
+      return `https://api.whatsapp.com/send?text=${encodedMsg}`;
+    }
 
     const elTotalDisplay = document.getElementById('pub-total-amount-display');
     const elCourierChargeLine = document.getElementById('pub-courier-charge-line');
@@ -5254,27 +5292,22 @@
         const rawPhone = (document.getElementById('pub-buyer-phone')?.value || '').replace(/\D/g, '') || 'Not entered';
         const address = (document.getElementById('pub-courier-address')?.value || '').trim();
         const pincode = (document.getElementById('pub-courier-pincode')?.value || '').replace(/\D/g, '');
-        const { qty, bookSubtotal, courierFee, total } = getOrderTotals();
+        const { qty, courierFee, total } = getOrderTotals();
 
-        const msgLines = [
-          `*${event.name || cleanKey} — Payment Screenshot*`,
-          `Name: ${buyerName}`,
-          `WhatsApp: ${rawPhone}`,
-          `Copies: ${qty} (Books: ₹${bookSubtotal})`,
-          `Delivery: ${pubDelivery === 'COURIER' ? 'Courier Delivery' : 'Counter Pickup'}`,
-          (pubDelivery === 'COURIER' && courierFee > 0) ? `Courier Charge: ₹${courierFee}` : null,
-          (pubDelivery === 'COURIER' && address) ? `Address: ${address}${pincode ? ' - PIN ' + pincode : ''}` : null,
-          `*Total Paid via UPI: ₹${total}*`,
-          ``,
-          `Please find my UPI payment screenshot attached.`
-        ].filter(Boolean);
+        const waUrl = buildPreOrderWhatsAppUrl({
+          token: draftToken,
+          buyerName,
+          phone: rawPhone,
+          copies: qty,
+          courierCharge: courierFee,
+          totalAmount: total,
+          deliveryMethod: pubDelivery,
+          address,
+          pincode,
+          paymentType: 'PAID'
+        });
 
-        const encodedMsg = encodeURIComponent(msgLines.join('\n'));
-        let waUrl = `https://api.whatsapp.com/send?text=${encodedMsg}`;
-        if (organizerWhatsapp && organizerWhatsapp.length >= 10) {
-          const fullWa = organizerWhatsapp.length === 10 ? `91${organizerWhatsapp}` : organizerWhatsapp;
-          waUrl = `https://wa.me/${fullWa}?text=${encodedMsg}`;
-        } else {
+        if (!organizerWhatsapp || organizerWhatsapp.length < 10) {
           showToast('Organizer WhatsApp not set in Admin Panel; opening WhatsApp share picker.', 'info');
         }
 
@@ -5387,21 +5420,9 @@
         }
       }
 
-      // Build WhatsApp Share / Save Message
+      // Build WhatsApp Share / Confirm Message pointing directly to Organizer WhatsApp
       if (btnWa) {
-        const lines = [
-          `*${event.name || cleanKey} — Book Pre-Order Pass*`,
-          `Token ID: *${preOrder.token}*`,
-          `Name: ${preOrder.buyerName}`,
-          `WhatsApp: ${preOrder.phone}`,
-          `Copies: ${preOrder.copies}${preOrder.courierCharge > 0 ? ` (+₹${preOrder.courierCharge} courier)` : ''} | Total: ₹${preOrder.totalAmount}`,
-          `Mode: ${preOrder.deliveryMethod === 'COURIER' ? 'Courier Delivery' : 'Counter Pickup'}`,
-          preOrder.deliveryMethod === 'COURIER' ? `Address: ${preOrder.address} - PIN ${preOrder.pincode}` : null,
-          `Payment: ${preOrder.paymentType === 'PAID' ? 'Paid via UPI' : 'Pay on Pickup (₹' + preOrder.totalAmount + ')'}`,
-          ``,
-          `Pass Code: ${qrPayload}`
-        ].filter(Boolean);
-        btnWa.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(lines.join('\n'))}`;
+        btnWa.href = buildPreOrderWhatsAppUrl(preOrder);
       }
 
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -5475,7 +5496,8 @@
             deliveryMethod: pubDelivery,
             address,
             pincode,
-            paymentType: effectivePayType
+            paymentType: effectivePayType,
+            preferredToken: draftToken
           });
 
           if (window.CS_Firebase && window.CS_Firebase.isReady && typeof window.CS_Firebase.submitPublicPreOrder === 'function') {
@@ -5508,6 +5530,8 @@
         isCustomQty = false;
         pubDelivery = 'PICKUP';
         pubPayType = 'PAID';
+        const latestEv = CS_Store.getEvent(cleanKey);
+        draftToken = CS_Store.generatePreOrderToken(cleanKey, (latestEv && latestEv.preOrders) || []);
         document.querySelectorAll('.pub-qty-btn').forEach(b => b.classList.toggle('active', b.dataset.pubQty === '1'));
         if (elCustomWrap) elCustomWrap.classList.add('hidden');
         if (btnPickup) btnPickup.classList.add('active');

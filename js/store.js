@@ -1415,7 +1415,7 @@ class CounterSyncStore {
     return token;
   }
 
-  addPublicPreOrder({ eventKey, buyerName, phone, copies, deliveryMethod, address, pincode, paymentType, notes }) {
+  addPublicPreOrder({ eventKey, buyerName, phone, copies, deliveryMethod, address, pincode, paymentType, preferredToken, notes }) {
     const cleanKey = String(eventKey || "").toUpperCase().trim();
     const data = this.getData();
     const event = data.events ? data.events[cleanKey] : null;
@@ -1441,7 +1441,11 @@ class CounterSyncStore {
     }
 
     if (!event.preOrders) event.preOrders = [];
-    const token = this.generatePreOrderToken(cleanKey, event.preOrders);
+    const cleanPreferred = String(preferredToken || "").trim().toUpperCase();
+    const tokenExists = cleanPreferred && event.preOrders.some(p => String(p.token || "").toUpperCase() === cleanPreferred);
+    const token = (cleanPreferred && !tokenExists)
+      ? cleanPreferred
+      : this.generatePreOrderToken(cleanKey, event.preOrders);
     const unitPrice = Number(event.unitPrice) || 100;
     const bookSubtotal = count * unitPrice;
     const configuredCourier = (event.prebookSettings && Number(event.prebookSettings.courierCharge)) || 0;
