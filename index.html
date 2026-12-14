@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800;900&family=Manjari:wght@400;700&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Bulletproof Standalone CSS -->
-  <link rel="stylesheet" href="./css/style.css?v=29">
+  <link rel="stylesheet" href="./css/style.css?v=30">
 </head>
 <body>
   <div id="app">
@@ -987,6 +987,19 @@
           </div>
         </div>
 
+        <!-- Admin Panel Section Tabs -->
+        <div class="admin-tab-nav" role="tablist">
+          <button type="button" class="admin-tab-btn active" data-admin-tab="overview" id="tab-btn-admin-overview">
+            📊 Overview &amp; Ledger
+          </button>
+          <button type="button" class="admin-tab-btn" data-admin-tab="preorders" id="tab-btn-admin-preorders">
+            <span>🎟️ Public Pre-Order</span>
+            <span id="admin-tab-preorders-badge" class="admin-tab-badge">ON</span>
+          </button>
+        </div>
+
+        <!-- Admin Tab 1: Overview & Ledger -->
+        <div id="admin-tab-pane-overview" class="admin-tab-pane active">
         <!-- 4.2 Multi-Day Date Filter Toolbar -->
         <div class="filter-toolbar">
           <div class="date-filter-group">
@@ -1184,45 +1197,70 @@
             </tbody>
           </table>
         </div>
+        </div><!-- End Admin Tab 1: Overview & Ledger -->
 
+        <!-- Admin Tab 2: Dedicated Public Pre-Order Configuration & Bookings -->
+        <div id="admin-tab-pane-preorders" class="admin-tab-pane hidden">
         <!-- Prebook Options & Controls Panel (Admin Panel) -->
-        <div class="data-table-wrapper" id="admin-prebook-settings-card" style="margin-top: 24px; padding: 20px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+        <div class="data-table-wrapper" id="admin-prebook-settings-card" style="margin-top: 8px; padding: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
             <div>
               <h3 style="margin: 0; font-size: 1.08rem; font-weight: 800; display: flex; align-items: center; gap: 8px;">
-                <span>📲</span> Prebook Settings &amp; Controls
+                <span>📲</span> Public Pre-Order Configuration
               </h3>
               <p style="font-size: 0.8rem; color: var(--text-secondary); margin: 4px 0 0;">
-                Configure online UPI account, WhatsApp screenshot number, and courier charge for the public prebook link.
+                Toggle public bookings on/off and set WhatsApp destination, optional parcel/courier charge, and UPI ID.
               </p>
             </div>
-            <button type="button" id="btn-copy-booking-link-panel" class="btn-pill" style="background: linear-gradient(135deg, #25D366, #128C7E); color: #FFFFFF; border: none; font-size: 0.8rem; padding: 6px 14px; font-weight: 800;">
-              🔗 Copy Booking Link
-            </button>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button type="button" id="btn-copy-booking-link-panel" class="btn-pill" style="background: linear-gradient(135deg, #25D366, #128C7E); color: #FFFFFF; border: none; font-size: 0.8rem; padding: 7px 14px; font-weight: 800;">
+                🔗 Copy Public Booking Link
+              </button>
+              <button type="button" id="btn-tab-admin-scan-qr" class="btn-pill btn-pill-subtle" style="font-size: 0.8rem; padding: 7px 14px; border-color: rgba(0, 102, 255, 0.4); color: var(--cs-electric-blue);">
+                📷 Scan Pre-Order QR
+              </button>
+            </div>
+          </div>
+
+          <!-- Public Booking On/Off Switch Banner -->
+          <div class="prebook-toggle-banner">
+            <div>
+              <div style="font-weight: 800; font-size: 0.94rem; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <span>Public Pre-Order Booking</span>
+                <span id="admin-prebook-status-pill" class="stock-pill" style="background: rgba(16, 185, 129, 0.16); color: #10B981; font-size: 0.72rem;">● ACTIVE</span>
+              </div>
+              <div style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 2px;">
+                Allow customers to place pre-orders via your public <code>?book=</code> link.
+              </div>
+            </div>
+            <label class="cs-toggle-switch" title="Toggle Public Pre-Order Booking">
+              <input type="checkbox" id="admin-prebook-enabled" checked>
+              <span class="cs-toggle-slider"></span>
+            </label>
           </div>
 
           <div class="admin-prebook-grid">
             <div>
-              <label class="input-label" for="admin-prebook-upi-id">Online Payment UPI Account *</label>
+              <label class="input-label" for="admin-prebook-upi-id">Payment UPI ID *</label>
               <input type="text" id="admin-prebook-upi-id" class="font-mono" placeholder="e.g. eventbook@okhdfcbank">
             </div>
             <div>
-              <label class="input-label" for="admin-prebook-upi-name">Account Display Name</label>
+              <label class="input-label" for="admin-prebook-upi-name">Account Display Name (Optional)</label>
               <input type="text" id="admin-prebook-upi-name" placeholder="e.g. Almuneer Book Stall">
             </div>
             <div>
-              <label class="input-label" for="admin-prebook-whatsapp">WhatsApp Number (Payment Screenshot) *</label>
+              <label class="input-label" for="admin-prebook-whatsapp">Destination WhatsApp Number *</label>
               <input type="tel" id="admin-prebook-whatsapp" class="font-mono" maxlength="15" placeholder="e.g. 9847012345 or 919847012345">
             </div>
             <div>
-              <label class="input-label" for="admin-prebook-courier-charge">Courier Charge (₹)</label>
-              <input type="number" id="admin-prebook-courier-charge" class="font-mono" min="0" step="5" value="0" placeholder="e.g. 50">
+              <label class="input-label" for="admin-prebook-courier-charge">Parcel / Packaging Charge (₹ Optional)</label>
+              <input type="number" id="admin-prebook-courier-charge" class="font-mono" min="0" step="5" value="0" placeholder="e.g. 50 (0 if free)">
             </div>
           </div>
 
-          <div style="display: flex; justify-content: flex-end; margin-top: 14px;">
-            <button type="button" id="btn-save-prebook-settings" class="btn-pill btn-pill-primary" style="height: 42px; padding: 0 20px; font-weight: 800;">
-              ✓ Save Prebook Settings
+          <div style="display: flex; justify-content: flex-end; margin-top: 16px;">
+            <button type="button" id="btn-save-prebook-settings" class="btn-pill btn-pill-primary" style="height: 44px; padding: 0 22px; font-weight: 800;">
+              ✓ Save Public Pre-Order Settings
             </button>
           </div>
         </div>
@@ -1230,7 +1268,7 @@
         <!-- Public WhatsApp Pre-Orders & Courier Bookings Register -->
         <div class="data-table-wrapper" id="admin-preorders-wrapper" style="margin-top: 20px;">
           <div class="data-table-header">
-            <h3>🎟️ Pre-Orders & Courier Bookings Register</h3>
+            <h3>🎟️ Pre-Orders &amp; Courier Bookings Register</h3>
             <span class="stock-pill" id="admin-preorders-count-pill" style="background: rgba(245, 158, 11, 0.15); color: #D97706; border-color: rgba(245, 158, 11, 0.35);">0 Pre-Orders</span>
           </div>
           <table class="cs-table">
@@ -1240,7 +1278,7 @@
                 <th>Customer</th>
                 <th>WhatsApp</th>
                 <th>Qty / Amount</th>
-                <th>Delivery & Address</th>
+                <th>Delivery &amp; Address</th>
                 <th>Payment</th>
                 <th>Status</th>
                 <th>Action</th>
@@ -1251,6 +1289,7 @@
             </tbody>
           </table>
         </div>
+        </div><!-- End Admin Tab 2: Public Pre-Order -->
       </section>
 
       <!-- 5. Platform Owner Portal (Safwan Exclusive Console) -->
@@ -2374,14 +2413,26 @@
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px;">
+        <div class="event-settings-pin-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px;">
           <div>
-            <label class="input-label">Super Admin PIN</label>
-            <input type="password" id="set-admin-pin" maxlength="6">
+            <label class="input-label" for="set-admin-pin">Super Admin / Event PIN</label>
+            <div class="pin-input-eye-wrap">
+              <input type="password" id="set-admin-pin" maxlength="6" class="font-mono" autocomplete="off">
+              <button type="button" class="btn-toggle-pin-eye" data-pin-target="set-admin-pin" aria-label="Show Event PIN" title="Show / Hide PIN">
+                <svg class="icon-eye-open" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="icon-eye-closed hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              </button>
+            </div>
           </div>
           <div>
-            <label class="input-label">Stock Room PIN</label>
-            <input type="password" id="set-stock-pin" maxlength="6">
+            <label class="input-label" for="set-stock-pin">Stock Room PIN</label>
+            <div class="pin-input-eye-wrap">
+              <input type="password" id="set-stock-pin" maxlength="6" class="font-mono" autocomplete="off">
+              <button type="button" class="btn-toggle-pin-eye" data-pin-target="set-stock-pin" aria-label="Show Stock Room PIN" title="Show / Hide PIN">
+                <svg class="icon-eye-open" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="icon-eye-closed hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -2550,7 +2601,7 @@
   <script src="./js/firebase-config.js?v=26"></script>
   <script src="./js/qrcode.js?v=20"></script>
   <script src="./js/seed.js?v=20"></script>
-  <script src="./js/store.js?v=29"></script>
-  <script src="./js/app.js?v=29"></script>
+  <script src="./js/store.js?v=30"></script>
+  <script src="./js/app.js?v=30"></script>
 </body>
 </html>

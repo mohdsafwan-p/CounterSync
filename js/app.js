@@ -3664,16 +3664,41 @@
     if (btnAdminScanQr) {
       btnAdminScanQr.addEventListener('click', () => openQrScannerModal('admin'));
     }
+    const btnTabAdminScanQr = document.getElementById('btn-tab-admin-scan-qr');
+    if (btnTabAdminScanQr) {
+      btnTabAdminScanQr.addEventListener('click', () => openQrScannerModal('admin'));
+    }
 
-    // 4.1d Prebook Options Panel Save & Copy Link
+    // 4.1d Admin Panel Tabs (Overview & Ledger vs Public Pre-Order)
+    document.querySelectorAll('.admin-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.adminTab || 'overview';
+        document.querySelectorAll('.admin-tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+        const paneOverview = document.getElementById('admin-tab-pane-overview');
+        const panePreorders = document.getElementById('admin-tab-pane-preorders');
+        if (paneOverview) paneOverview.classList.toggle('hidden', target !== 'overview');
+        if (panePreorders) panePreorders.classList.toggle('hidden', target !== 'preorders');
+        state.activeAdminTab = target;
+      });
+    });
+
+    // 4.1e Prebook Options Panel Save, Toggle & Copy Link
     const btnCopyBookingLinkPanel = document.getElementById('btn-copy-booking-link-panel');
     if (btnCopyBookingLinkPanel && btnCopyBookingLink) {
       btnCopyBookingLinkPanel.addEventListener('click', () => btnCopyBookingLink.click());
     }
 
+    const chkPrebookEnabled = document.getElementById('admin-prebook-enabled');
+    if (chkPrebookEnabled) {
+      chkPrebookEnabled.addEventListener('change', () => {
+        updateAdminPrebookStatusBadge(chkPrebookEnabled.checked);
+      });
+    }
+
     const btnSavePrebook = document.getElementById('btn-save-prebook-settings');
     if (btnSavePrebook) {
       btnSavePrebook.addEventListener('click', () => {
+        const enabled = chkPrebookEnabled ? chkPrebookEnabled.checked : true;
         const upiId = (document.getElementById('admin-prebook-upi-id')?.value || '').trim();
         const upiName = (document.getElementById('admin-prebook-upi-name')?.value || '').trim();
         const whatsappNumber = (document.getElementById('admin-prebook-whatsapp')?.value || '').trim();
@@ -3681,13 +3706,15 @@
 
         try {
           CS_Store.updatePrebookSettings(state.eventKey, {
+            enabled,
             upiId,
             upiName,
             whatsappNumber,
             courierCharge
           });
+          updateAdminPrebookStatusBadge(enabled);
           CS_Audio.handshakeSuccess();
-          showToast('Prebook settings saved & synced to cloud!', 'success');
+          showToast('Public Pre-Order settings saved & synced to cloud!', 'success');
         } catch (err) {
           CS_Audio.alertWarning();
           showToast(err.message, 'error');
@@ -3753,11 +3780,17 @@
 
     // Populate Prebook Settings Panel inputs
     const pb = event.prebookSettings || {};
+    const isPbEnabled = pb.enabled !== false;
     const firstCounter = (event.counters && event.counters.length > 0) ? event.counters[0] : null;
+    const chkPbEnabled = document.getElementById('admin-prebook-enabled');
     const inpPbUpi = document.getElementById('admin-prebook-upi-id');
     const inpPbUpiName = document.getElementById('admin-prebook-upi-name');
     const inpPbWa = document.getElementById('admin-prebook-whatsapp');
     const inpPbCourier = document.getElementById('admin-prebook-courier-charge');
+    if (chkPbEnabled && document.activeElement !== chkPbEnabled) {
+      chkPbEnabled.checked = isPbEnabled;
+    }
+    updateAdminPrebookStatusBadge(isPbEnabled);
     if (inpPbUpi && document.activeElement !== inpPbUpi) {
       inpPbUpi.value = pb.upiId || event.upiId || (firstCounter && firstCounter.upiId) || '';
     }
@@ -4148,6 +4181,26 @@
     renderAdminDashboard();
   }
 
+  function updateAdminPrebookStatusBadge(isEnabled) {
+    const statusPill = document.getElementById('admin-prebook-status-pill');
+    const tabBadge = document.getElementById('admin-tab-preorders-badge');
+    if (statusPill) {
+      if (isEnabled) {
+        statusPill.textContent = '● ACTIVE';
+        statusPill.style.background = 'rgba(16, 185, 129, 0.16)';
+        statusPill.style.color = '#10B981';
+      } else {
+        statusPill.textContent = '○ OFF (Closed)';
+        statusPill.style.background = 'rgba(239, 68, 68, 0.14)';
+        statusPill.style.color = '#EF4444';
+      }
+    }
+    if (tabBadge) {
+      tabBadge.textContent = isEnabled ? 'ON' : 'OFF';
+      tabBadge.classList.toggle('off', !isEnabled);
+    }
+  }
+
   function openEventSettingsModal() {
     const event = CS_Store.getEvent(state.eventKey);
     if (!event) return;
@@ -4156,8 +4209,26 @@
     document.getElementById('set-book-title').value = event.bookTitle;
     document.getElementById('set-unit-price').value = event.unitPrice;
     document.getElementById('set-event-key').value = event.key;
-    document.getElementById('set-admin-pin').value = event.adminPin;
-    document.getElementById('set-stock-pin').value = event.stockRoomPin;
+
+    const adminPinEl = document.getElementById('set-admin-pin');
+    const stockPinEl = document.getElementById('set-stock-pin');
+    if (adminPinEl) {
+      adminPinEl.value = event.adminPin;
+      adminPinEl.type = 'password';
+    }
+    if (stockPinEl) {
+      stockPinEl.value = event.stockRoomPin;
+      stockPinEl.type = 'password';
+    }
+
+    // Reset all eye toggles back to masked default
+    document.querySelectorAll('#modal-event-settings .btn-toggle-pin-eye').forEach(btn => {
+      const openEye = btn.querySelector('.icon-eye-open');
+      const closedEye = btn.querySelector('.icon-eye-closed');
+      if (openEye) openEye.classList.remove('hidden');
+      if (closedEye) closedEye.classList.add('hidden');
+      btn.setAttribute('aria-label', 'Show PIN');
+    });
 
     const keeperInput = document.getElementById('set-stock-keeper');
     if (keeperInput) {
@@ -4212,6 +4283,22 @@
             stopQrScanner();
           }
         }
+      });
+    });
+
+    // Interactive PIN Eye Reveal / Mask Toggles (Event Settings)
+    document.querySelectorAll('.btn-toggle-pin-eye').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.pinTarget;
+        const input = targetId ? document.getElementById(targetId) : null;
+        if (!input) return;
+        const isCurrentlyMasked = input.type === 'password';
+        input.type = isCurrentlyMasked ? 'text' : 'password';
+        const openEye = btn.querySelector('.icon-eye-open');
+        const closedEye = btn.querySelector('.icon-eye-closed');
+        if (openEye) openEye.classList.toggle('hidden', isCurrentlyMasked);
+        if (closedEye) closedEye.classList.toggle('hidden', !isCurrentlyMasked);
+        btn.setAttribute('aria-label', isCurrentlyMasked ? 'Hide PIN' : 'Show PIN');
       });
     });
 
@@ -5068,6 +5155,14 @@
       if (elError) elError.classList.remove('hidden');
       if (elErrorMsg) {
         elErrorMsg.textContent = `No active event found for key "${cleanKey}". Please verify the booking link shared on WhatsApp.`;
+      }
+      return;
+    }
+
+    if (event.prebookSettings && event.prebookSettings.enabled === false) {
+      if (elError) elError.classList.remove('hidden');
+      if (elErrorMsg) {
+        elErrorMsg.textContent = `Public pre-order booking for "${event.name || cleanKey}" is currently closed by the organizer.`;
       }
       return;
     }

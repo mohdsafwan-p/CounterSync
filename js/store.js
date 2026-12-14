@@ -639,6 +639,7 @@ class CounterSyncStore {
     const event = data.events ? data.events[cleanKey] : null;
     if (!event) throw new Error("Event not found");
 
+    const isEnabled = settings.enabled !== false;
     const cleanUpi = String(settings.upiId || "").trim();
     const cleanUpiName = String(settings.upiName || "").trim();
     const cleanWa = String(settings.whatsappNumber || "").replace(/[^\d]/g, "");
@@ -649,6 +650,7 @@ class CounterSyncStore {
     }
 
     event.prebookSettings = {
+      enabled: isEnabled,
       upiId: cleanUpi,
       upiName: cleanUpiName || event.name || cleanKey,
       whatsappNumber: cleanWa,
@@ -657,6 +659,9 @@ class CounterSyncStore {
     };
 
     this.saveData(data);
+    if (typeof window !== "undefined" && window.CS_Firebase && window.CS_Firebase.isReady) {
+      window.CS_Firebase.syncEventToCloud(cleanKey, event);
+    }
     return event.prebookSettings;
   }
 
@@ -674,6 +679,7 @@ class CounterSyncStore {
     const event = data.events ? data.events[cleanKey] : null;
     if (!event) throw new Error("Event not found");
 
+    const isEnabled = settings.enabled !== false;
     const cleanUpi = String(settings.upiId || "").trim();
     const cleanUpiName = String(settings.upiName || "").trim();
     const cleanWa = String(settings.whatsappNumber || "").replace(/[^\d]/g, "");
@@ -684,6 +690,7 @@ class CounterSyncStore {
     }
 
     event.prebookSettings = {
+      enabled: isEnabled,
       upiId: cleanUpi,
       upiName: cleanUpiName || event.name || cleanKey,
       whatsappNumber: cleanWa,
@@ -692,6 +699,9 @@ class CounterSyncStore {
     };
 
     this.saveData(data);
+    if (typeof window !== "undefined" && window.CS_Firebase && window.CS_Firebase.isReady) {
+      window.CS_Firebase.syncEventToCloud(cleanKey, event);
+    }
     return event.prebookSettings;
   }
 
@@ -1433,6 +1443,9 @@ class CounterSyncStore {
     const data = this.getData();
     const event = data.events ? data.events[cleanKey] : null;
     if (!event) throw new Error("Event not found");
+    if (event.prebookSettings && event.prebookSettings.enabled === false) {
+      throw new Error("Public pre-order booking is currently closed by the organizer.");
+    }
 
     const cleanName = String(buyerName || "").trim();
     const cleanPhone = String(phone || "").replace(/\D/g, "");
