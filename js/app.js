@@ -968,7 +968,9 @@
     }
   }
 
-  function handleValidateKey() {
+  let isValidatingEventKey = false;
+  async function handleValidateKey() {
+    if (isValidatingEventKey) return;
     const rawKey = el.inputEventKey ? el.inputEventKey.value.trim().toUpperCase() : '';
     if (!rawKey) {
       showToast('Please enter an event access key (e.g. CS2026)', 'error');
@@ -976,32 +978,79 @@
       return;
     }
 
-    // Rental License Validation Check
-    const license = CS_Store.isEventLicenseValid(rawKey);
-    if (!license.valid) {
-      if (typeof CS_Audio !== 'undefined' && CS_Audio.alertWarning) CS_Audio.alertWarning();
-      showToast(`Access Denied: ${license.reason}. Contact your event organizer or safwanvgd313@gmail.com.`, 'error');
-      if (el.scopedCounterPicker) el.scopedCounterPicker.classList.add('hidden');
-      if (el.joinStepBadge) el.joinStepBadge.textContent = 'Step 1 of 2';
-      return;
+    isValidatingEventKey = true;
+    const origBtnText = el.btnValidateKey ? el.btnValidateKey.textContent : 'Verify';
+    if (el.btnValidateKey) {
+      el.btnValidateKey.disabled = true;
+      el.btnValidateKey.textContent = 'Verifying...';
     }
 
-    if (!CS_Store.validateEventKey(rawKey)) {
-      showToast(`Event key "${rawKey}" not found. Try CS2026.`, 'error');
-      if (el.scopedCounterPicker) el.scopedCounterPicker.classList.add('hidden');
-      if (el.joinStepBadge) el.joinStepBadge.textContent = 'Step 1 of 2';
-      return;
-    }
+    try {
+      // Pull latest event & rental license directly from Firestore (no Google Sign-In required)
+      if (typeof window !== 'undefined' && window.CS_Firebase && window.CS_Firebase.isReady) {
+        const lookups = [];
+        lookups.push(
+          typeof window.CS_Firebase.fetchEventOnce === 'function'
+            ? window.CS_Firebase.fetchEventOnce(rawKey)
+            : Promise.resolve(null)
+        );
+        lookups.push(
+          typeof window.CS_Firebase.fetchRentalByEventKeyOnce === 'function'
+            ? window.CS_Firebase.fetchRentalByEventKeyOnce(rawKey)
+            : Promise.resolve(null)
+        );
 
-    state.eventKey = rawKey;
-    const event = CS_Store.getEvent(rawKey);
-    renderScopedCounterPicker(rawKey);
-    if (el.scopedCounterPicker) el.scopedCounterPicker.classList.remove('hidden');
-    if (el.joinStepBadge) el.joinStepBadge.textContent = 'Step 2 of 2';
-    CS_Audio.playTone(880, 'sine', 0.1);
-    showToast(`✓ Event Verified: ${event ? event.name : rawKey}`, 'success');
-    if (el.inputCounterPin) {
-      setTimeout(() => el.inputCounterPin.focus(), 60);
+        const [evRes, rentalRes] = await Promise.allSettled(lookups);
+        const cloudRental = rentalRes.status === 'fulfilled' ? rentalRes.value : null;
+        const cloudEv = evRes.status === 'fulfilled' ? evRes.value : null;
+
+        if (cloudRental && typeof CS_Store.upsertRentalFromCloud === 'function') {
+          CS_Store.upsertRentalFromCloud(cloudRental);
+        }
+        if (cloudEv && typeof CS_Store.updateEventFromCloud === 'function') {
+          CS_Store.updateEventFromCloud(rawKey, cloudEv);
+        }
+      }
+
+      // Rental License Validation Check
+      const license = CS_Store.isEventLicenseValid(rawKey);
+      if (!license.valid) {
+        if (typeof CS_Audio !== 'undefined' && CS_Audio.alertWarning) CS_Audio.alertWarning();
+        showToast(`Access Denied: ${license.reason}. Contact your event organizer or safwanvgd313@gmail.com.`, 'error');
+        if (el.scopedCounterPicker) el.scopedCounterPicker.classList.add('hidden');
+        if (el.joinStepBadge) el.joinStepBadge.textContent = 'Step 1 of 2';
+        return;
+      }
+
+      if (!CS_Store.validateEventKey(rawKey)) {
+        showToast(`Event key "${rawKey}" not found. Verify the key from your event organizer.`, 'error');
+        if (el.scopedCounterPicker) el.scopedCounterPicker.classList.add('hidden');
+        if (el.joinStepBadge) el.joinStepBadge.textContent = 'Step 1 of 2';
+        return;
+      }
+
+      state.eventKey = rawKey;
+      if (typeof CS_Store.initCloudSync === 'function') {
+        CS_Store.initCloudSync(rawKey);
+      }
+      const event = CS_Store.getEvent(rawKey);
+      renderScopedCounterPicker(rawKey);
+      if (el.scopedCounterPicker) el.scopedCounterPicker.classList.remove('hidden');
+      if (el.joinStepBadge) el.joinStepBadge.textContent = 'Step 2 of 2';
+      CS_Audio.playTone(880, 'sine', 0.1);
+      showToast(`✓ Event Verified: ${event ? event.name : rawKey}`, 'success');
+      if (el.inputCounterPin) {
+        setTimeout(() => el.inputCounterPin.focus(), 60);
+      }
+    } catch (err) {
+      console.error('[CounterSync] Event verification error:', err);
+      showToast('Unable to verify event key right now. Please check your internet connection.', 'error');
+    } finally {
+      isValidatingEventKey = false;
+      if (el.btnValidateKey) {
+        el.btnValidateKey.disabled = false;
+        el.btnValidateKey.textContent = origBtnText || 'Verify';
+      }
     }
   }
 
@@ -4241,24 +4290,40 @@
   function handleSaveEventSettings() {
     const name = document.getElementById('set-event-name').value.trim();
     const bookTitle = document.getElementById('set-book-title').value.trim();
-    const unitPrice = document.getElementById('set-unit-price').value;
+    const unitPriceRaw = document.getElementById('set-unit-price').value;
+    const parsedPrice = parseFloat(unitPriceRaw);
     const adminPin = document.getElementById('set-admin-pin').value.trim();
     const stockRoomPin = document.getElementById('set-stock-pin').value.trim();
     const stockRoomKeeper = (document.getElementById('set-stock-keeper') ? document.getElementById('set-stock-keeper').value.trim() : '') || 'Stock Room Keeper';
 
-    CS_Store.updateEventSettings(state.eventKey, {
-      name,
-      bookTitle,
-      unitPrice,
-      adminPin,
-      stockRoomPin,
-      stockRoomKeeper
-    });
+    if (isNaN(parsedPrice) || parsedPrice <= 0) {
+      CS_Audio.alertWarning();
+      showToast('Please enter a valid book price greater than ₹0', 'error');
+      const priceInput = document.getElementById('set-unit-price');
+      if (priceInput) priceInput.focus();
+      return;
+    }
 
-    document.getElementById('modal-event-settings').classList.add('hidden');
-    CS_Audio.handshakeSuccess();
-    showToast('Master Event Settings Updated', 'success');
-    renderAdminDashboard();
+    try {
+      CS_Store.updateEventSettings(state.eventKey, {
+        name,
+        bookTitle,
+        unitPrice: parsedPrice,
+        adminPin,
+        stockRoomPin,
+        stockRoomKeeper
+      });
+
+      document.getElementById('modal-event-settings').classList.add('hidden');
+      CS_Audio.handshakeSuccess();
+      showToast(`Master Event Settings Updated (₹${parsedPrice.toLocaleString('en-IN')} / copy)`, 'success');
+      renderAdminDashboard();
+      updateBillingCalculation();
+      if (state.currentView === 'pos') renderPOSWorkspace();
+    } catch (err) {
+      CS_Audio.alertWarning();
+      showToast(err.message || 'Unable to save settings', 'error');
+    }
   }
 
   // --- Modal Close Handlers ---
@@ -5197,7 +5262,7 @@
       const isCourier = (orderObj.deliveryMethod || '').toUpperCase() === 'COURIER';
       const deliveryStr = isCourier
         ? `Courier Delivery${orderObj.address ? ' (' + orderObj.address + (orderObj.pincode ? ' - ' + orderObj.pincode : '') + ')' : ''}`
-        : 'Venue Pickup';
+        : 'Counter Pickup';
       const paymentStr = orderObj.paymentType === 'PAID'
         ? 'Paid via UPI'
         : `Pay on Pickup (₹${orderObj.totalAmount})`;

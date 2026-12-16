@@ -287,7 +287,7 @@
     },
 
     /**
-     * Fetch a single event document once from Firestore (for Public Pre-Order Booking page).
+     * Fetch a single event document once from Firestore (for Public Pre-Order Booking & Staff Event Verification).
      */
     async fetchEventOnce(eventKey) {
       if (!isInitialized || !db || isDummyConfig || !eventKey) {
@@ -301,6 +301,69 @@
         console.warn(`[CounterSync Firebase] Fetch event error for ${cleanKey}:`, err.message);
         return null;
       }
+    },
+
+    /**
+     * Fetch a rental license record by eventKey once from Firestore without requiring Google Sign-In.
+     */
+    async fetchRentalByEventKeyOnce(eventKey) {
+      if (!isInitialized || !db || isDummyConfig || !eventKey) {
+        return null;
+      }
+      const cleanKey = String(eventKey).toUpperCase().trim();
+      try {
+        const querySnap = await db.collection('rentals')
+          .where('eventKey', '==', cleanKey)
+          .limit(1)
+          .get();
+        if (!querySnap.empty) {
+          return querySnap.docs[0].data();
+        }
+      } catch (err) {
+        console.warn(`[CounterSync Firebase] Fetch rental query notice for ${cleanKey}:`, err.message);
+      }
+
+      // Fallback to platform/rentals_registry document
+      try {
+        const regSnap = await db.collection('platform').doc('rentals_registry').get();
+        if (regSnap.exists && Array.isArray(regSnap.data().rentals)) {
+          const match = regSnap.data().rentals.find(
+            r => String(r.eventKey || '').toUpperCase().trim() === cleanKey
+          );
+          if (match) return match;
+        }
+      } catch (err2) {
+        console.warn(`[CounterSync Firebase] Fetch rental registry fallback notice for ${cleanKey}:`, err2.message);
+      }
+      return null;
+    },
+
+    /**
+     * Fetch all rentals once from Firestore (fallback helper).
+     */
+    async fetchRentalsOnce() {
+      if (!isInitialized || !db || isDummyConfig) {
+        return null;
+      }
+      try {
+        const snap = await db.collection('rentals').get();
+        if (!snap.empty) {
+          const list = [];
+          snap.forEach(doc => {
+            if (doc.exists) list.push(doc.data());
+          });
+          if (list.length > 0) return list;
+        }
+      } catch (err) {
+        console.warn("[CounterSync Firebase] Fetch all rentals notice:", err.message);
+      }
+      try {
+        const regSnap = await db.collection('platform').doc('rentals_registry').get();
+        if (regSnap.exists && Array.isArray(regSnap.data().rentals)) {
+          return regSnap.data().rentals;
+        }
+      } catch (err2) {}
+      return null;
     },
 
     /**

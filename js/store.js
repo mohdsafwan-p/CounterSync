@@ -53,24 +53,13 @@ class CounterSyncStore {
       }
       if (data && data.events && data.events["CS2026"]) {
         const ev = data.events["CS2026"];
-        ev.name = "Almuneer 2026";
-        ev.unitPrice = 100;
-        ev.bookTitle = "Chronicles of Almuneer (Festival Commemorative Edition)";
-        if (!ev.donations) ev.donations = [];
-        if (!ev.transfers) ev.transfers = [];
-
-        // Eliminate any stale 250 unitPrice across existing cached transactions
-        if (ev.transactions) {
-          ev.transactions.forEach(t => {
-            if (t.unitPrice === 250) {
-              t.unitPrice = 100;
-              if (t.paymentMode !== 'FREE_VIP' && t.type !== 'VIP') {
-                t.totalAmount = (t.copies || 1) * 100;
-              }
-            }
-          });
+        let migrated = false;
+        if (!ev.donations) { ev.donations = []; migrated = true; }
+        if (!ev.transfers) { ev.transfers = []; migrated = true; }
+        if (!ev.preOrders) { ev.preOrders = []; migrated = true; }
+        if (migrated) {
+          localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
         }
-        localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
       }
     } catch (e) {}
   }
@@ -197,6 +186,32 @@ class CounterSyncStore {
     }
   }
 
+  upsertRentalFromCloud(rental) {
+    if (!rental || !rental.eventKey) return null;
+    try {
+      const data = this.getData();
+      if (!data.platform) data.platform = { ownerEmail: 'safwanvgd313@gmail.com', rentals: [] };
+      if (!data.platform.rentals) data.platform.rentals = [];
+
+      const cleanKey = String(rental.eventKey).toUpperCase().trim();
+      const idx = data.platform.rentals.findIndex(
+        r => (rental.id && r.id === rental.id) || String(r.eventKey || '').toUpperCase().trim() === cleanKey
+      );
+      if (idx >= 0) {
+        data.platform.rentals[idx] = { ...data.platform.rentals[idx], ...rental };
+      } else {
+        data.platform.rentals.unshift(rental);
+      }
+
+      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
+      this._broadcast('SYNC', { timestamp: Date.now(), source: 'RENTAL_UPSERT_CLOUD' });
+      return idx >= 0 ? data.platform.rentals[idx] : rental;
+    } catch (e) {
+      console.error("[CounterSync Store] Error upserting cloud rental:", e);
+      return null;
+    }
+  }
+
   // --- SaaS Platform & Rental Management Methods ---
   isPlatformOwner(email) {
     if (!email) return false;
@@ -246,6 +261,21 @@ class CounterSyncStore {
     }
     
     if (!rental) {
+      // Allow verified Firestore-synced event documents when rental doc isn't locally cached,
+      // while enforcing any embedded rentalStatus/rentalExpiresAt metadata.
+      const ev = this.getEvent(clean);
+      if (ev) {
+        if (ev.rentalStatus && ev.rentalStatus !== 'ACTIVE') {
+          return { valid: false, status: ev.rentalStatus, reason: `Rental license is ${String(ev.rentalStatus).toLowerCase()}` };
+        }
+        if (ev.rentalExpiresAt) {
+          const expiry = new Date(ev.rentalExpiresAt);
+          if (new Date() > expiry) {
+            return { valid: false, status: 'EXPIRED', reason: `Rental period concluded on ${expiry.toLocaleDateString()}` };
+          }
+        }
+        return { valid: true, status: 'ACTIVE' };
+      }
       return { valid: false, status: 'NOT_FOUND', reason: `No rental license registered for event ${clean}` };
     }
 
@@ -328,10 +358,12 @@ class CounterSyncStore {
           lowStockAlert: false
         })),
         dispatches: [],
-        preorders: [],
+        preOrders: [],
         transactions: [],
         donations: [],
-        transfers: []
+        transfers: [],
+        rentalStatus: 'PENDING',
+        rentalExpiresAt: rentalRecord.expiresAt
       };
     }
 
@@ -351,6 +383,7 @@ class CounterSyncStore {
     const rental = data.platform.rentals.find(r => r.id === rentalId);
     if (!rental) return null;
 
+    const oldKey = (rental.eventKey || '').toUpperCase().trim();
     rental.status = 'ACTIVE';
     rental.approvedAt = new Date().toISOString();
     if (options.expiresAt) rental.expiresAt = options.expiresAt;
@@ -359,6 +392,11 @@ class CounterSyncStore {
     if (options.notes) rental.notes = options.notes;
 
     const key = rental.eventKey;
+    if (oldKey && oldKey !== key && data.events[oldKey] && !data.events[key]) {
+      data.events[key] = { ...data.events[oldKey], key };
+      delete data.events[oldKey];
+    }
+
     if (!data.events[key]) {
       data.events[key] = {
         key: key,
@@ -388,17 +426,28 @@ class CounterSyncStore {
           lowStockAlert: false
         })),
         dispatches: [],
-        preorders: [],
+        preOrders: [],
         transactions: [],
         donations: [],
-        transfers: []
+        transfers: [],
+        rentalStatus: 'ACTIVE',
+        rentalExpiresAt: rental.expiresAt
       };
+    } else {
+      data.events[key].rentalStatus = 'ACTIVE';
+      data.events[key].rentalExpiresAt = rental.expiresAt;
+      if (!Array.isArray(data.events[key].preOrders)) {
+        data.events[key].preOrders = Array.isArray(data.events[key].preorders) ? data.events[key].preorders : [];
+      }
     }
 
     this.saveData(data);
     if (typeof window !== 'undefined' && window.CS_Firebase && window.CS_Firebase.isReady) {
       if (typeof window.CS_Firebase.syncRentalRecordToCloud === 'function') {
         window.CS_Firebase.syncRentalRecordToCloud(rental);
+      }
+      if (typeof window.CS_Firebase.syncRentalsToCloud === 'function') {
+        window.CS_Firebase.syncRentalsToCloud(data.platform.rentals);
       }
       if (data.events[key] && typeof window.CS_Firebase.syncEventToCloud === 'function') {
         window.CS_Firebase.syncEventToCloud(key, data.events[key]);
@@ -416,10 +465,16 @@ class CounterSyncStore {
     rental.status = 'DENIED';
     rental.deniedReason = reason;
     rental.deniedAt = new Date().toISOString();
+    if (rental.eventKey && data.events && data.events[rental.eventKey]) {
+      data.events[rental.eventKey].rentalStatus = 'DENIED';
+    }
     this.saveData(data);
     if (typeof window !== 'undefined' && window.CS_Firebase && window.CS_Firebase.isReady) {
       if (typeof window.CS_Firebase.syncRentalRecordToCloud === 'function') {
         window.CS_Firebase.syncRentalRecordToCloud(rental);
+      }
+      if (rental.eventKey && data.events && data.events[rental.eventKey] && typeof window.CS_Firebase.syncEventToCloud === 'function') {
+        window.CS_Firebase.syncEventToCloud(rental.eventKey, data.events[rental.eventKey]);
       }
     }
     return rental;
@@ -434,10 +489,16 @@ class CounterSyncStore {
     rental.status = 'SUSPENDED';
     rental.suspendedReason = reason;
     rental.suspendedAt = new Date().toISOString();
+    if (rental.eventKey && data.events && data.events[rental.eventKey]) {
+      data.events[rental.eventKey].rentalStatus = 'SUSPENDED';
+    }
     this.saveData(data);
     if (typeof window !== 'undefined' && window.CS_Firebase && window.CS_Firebase.isReady) {
       if (typeof window.CS_Firebase.syncRentalRecordToCloud === 'function') {
         window.CS_Firebase.syncRentalRecordToCloud(rental);
+      }
+      if (rental.eventKey && data.events && data.events[rental.eventKey] && typeof window.CS_Firebase.syncEventToCloud === 'function') {
+        window.CS_Firebase.syncEventToCloud(rental.eventKey, data.events[rental.eventKey]);
       }
     }
     return rental;
@@ -451,10 +512,17 @@ class CounterSyncStore {
 
     rental.expiresAt = newExpiresAt;
     rental.status = 'ACTIVE';
+    if (rental.eventKey && data.events && data.events[rental.eventKey]) {
+      data.events[rental.eventKey].rentalStatus = 'ACTIVE';
+      data.events[rental.eventKey].rentalExpiresAt = newExpiresAt;
+    }
     this.saveData(data);
     if (typeof window !== 'undefined' && window.CS_Firebase && window.CS_Firebase.isReady) {
       if (typeof window.CS_Firebase.syncRentalRecordToCloud === 'function') {
         window.CS_Firebase.syncRentalRecordToCloud(rental);
+      }
+      if (rental.eventKey && data.events && data.events[rental.eventKey] && typeof window.CS_Firebase.syncEventToCloud === 'function') {
+        window.CS_Firebase.syncEventToCloud(rental.eventKey, data.events[rental.eventKey]);
       }
     }
     return rental;
@@ -613,15 +681,22 @@ class CounterSyncStore {
   }
 
   updateEventSettings(eventKey, settings) {
+    const cleanKey = String(eventKey || this.getActiveEventKey() || "").toUpperCase().trim();
     const data = this.getData();
-    const event = data.events[eventKey];
+    const event = data.events ? data.events[cleanKey] : null;
     if (!event) throw new Error("Event not found");
 
-    if (settings.name) event.name = settings.name;
-    if (settings.unitPrice !== undefined) event.unitPrice = Number(settings.unitPrice);
-    if (settings.adminPin) event.adminPin = String(settings.adminPin);
-    if (settings.stockRoomPin) event.stockRoomPin = String(settings.stockRoomPin);
-    if (settings.bookTitle) event.bookTitle = settings.bookTitle;
+    if (settings.name) event.name = String(settings.name).trim();
+    if (settings.unitPrice !== undefined && settings.unitPrice !== '') {
+      const parsedPrice = parseFloat(settings.unitPrice);
+      if (isNaN(parsedPrice) || parsedPrice <= 0) {
+        throw new Error("Single-copy price must be greater than ₹0");
+      }
+      event.unitPrice = parsedPrice;
+    }
+    if (settings.adminPin) event.adminPin = String(settings.adminPin).trim();
+    if (settings.stockRoomPin) event.stockRoomPin = String(settings.stockRoomPin).trim();
+    if (settings.bookTitle) event.bookTitle = String(settings.bookTitle).trim();
     if (settings.stockRoomKeeper !== undefined) {
       if (!event.stockRoom) event.stockRoom = {};
       event.stockRoom.keeperName = String(settings.stockRoomKeeper).trim();
@@ -629,7 +704,28 @@ class CounterSyncStore {
       event.stockRoomKeeper = String(settings.stockRoomKeeper).trim();
     }
 
+    // Keep matching rental metadata aligned with updated book title / price / event name
+    let updatedRental = null;
+    if (data.platform && Array.isArray(data.platform.rentals)) {
+      updatedRental = data.platform.rentals.find(
+        r => String(r.eventKey || "").toUpperCase().trim() === cleanKey
+      );
+      if (updatedRental) {
+        if (event.name) updatedRental.eventName = event.name;
+        if (event.bookTitle) updatedRental.bookTitle = event.bookTitle;
+        if (event.unitPrice) updatedRental.unitPrice = event.unitPrice;
+      }
+    }
+
     this.saveData(data);
+    if (typeof window !== "undefined" && window.CS_Firebase && window.CS_Firebase.isReady) {
+      if (typeof window.CS_Firebase.syncEventToCloud === "function") {
+        window.CS_Firebase.syncEventToCloud(cleanKey, event);
+      }
+      if (updatedRental && typeof window.CS_Firebase.syncRentalRecordToCloud === "function") {
+        window.CS_Firebase.syncRentalRecordToCloud(updatedRental);
+      }
+    }
     return event;
   }
 
