@@ -106,7 +106,9 @@
     qrScannerInstance: null,
     qrScannerContext: 'pos',
     activeHandoverPreOrder: null,
-    activeHandoverCollectMode: 'CASH'
+    activeHandoverCollectMode: 'CASH',
+    eodCashView: 'all', // 'all' | 'physical' | 'gpay'
+    depositStockroomChannel: 'PHYSICAL' // 'PHYSICAL' | 'UPI'
   };
 
   // --- DOM Elements Cache ---
@@ -1651,19 +1653,44 @@
       });
     }
 
+    // End of Day Collection Overview View Switcher (Full / Physical / G-Pay)
+    document.querySelectorAll('.btn-eod-cash-view').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const viewMode = btn.dataset.eodCashView || 'all';
+        state.eodCashView = viewMode;
+        document.querySelectorAll('.btn-eod-cash-view').forEach(b => {
+          b.classList.toggle('active', b.dataset.eodCashView === viewMode);
+        });
+        renderEodCashOverview();
+        triggerHaptic('light');
+      });
+    });
+
     // Deposit Collection to Stockroom (End of Day Tab)
     const btnOpenDepositStockroom = document.getElementById('btn-open-deposit-stockroom');
     if (btnOpenDepositStockroom) {
       btnOpenDepositStockroom.addEventListener('click', openDepositStockroomModal);
     }
+    const btnDepositChannelPhysical = document.getElementById('btn-deposit-channel-physical');
+    if (btnDepositChannelPhysical) {
+      btnDepositChannelPhysical.addEventListener('click', () => {
+        setDepositStockroomChannel('PHYSICAL');
+        triggerHaptic('light');
+      });
+    }
+    const btnDepositChannelGpay = document.getElementById('btn-deposit-channel-gpay');
+    if (btnDepositChannelGpay) {
+      btnDepositChannelGpay.addEventListener('click', () => {
+        setDepositStockroomChannel('UPI');
+        triggerHaptic('light');
+      });
+    }
     const btnDepositAllCash = document.getElementById('btn-deposit-all-cash');
     if (btnDepositAllCash) {
       btnDepositAllCash.addEventListener('click', () => {
-        const metrics = CS_Store.getBalancedLedgerMetrics(state.eventKey, 'ALL');
-        const brk = metrics ? (metrics.counterBreakdown || []).find(b => b.id === state.counterId) : null;
-        const cash = brk ? brk.cashCollection : 0;
+        const avail = getDepositAvailableBalance(state.depositStockroomChannel || 'PHYSICAL');
         const amtInput = document.getElementById('deposit-stockroom-amount');
-        if (amtInput) amtInput.value = cash;
+        if (amtInput) amtInput.value = avail;
       });
     }
     const btnConfirmDeposit = document.getElementById('btn-confirm-deposit-stockroom');
@@ -2044,28 +2071,77 @@
   }
 
   // End of Day Collection Deposit to Stock Room Handlers
+  function getDepositAvailableBalance(channel = 'PHYSICAL') {
+    const metrics = CS_Store.getBalancedLedgerMetrics(state.eventKey, 'ALL');
+    const brk = metrics ? (metrics.counterBreakdown || []).find(b => b.id === state.counterId) : null;
+    if (!brk) return 0;
+    return channel === 'UPI' ? (brk.upiCollection || 0) : (brk.cashCollection || 0);
+  }
+
+  function setDepositStockroomChannel(channel = 'PHYSICAL') {
+    const cleanChannel = channel === 'UPI' ? 'UPI' : 'PHYSICAL';
+    state.depositStockroomChannel = cleanChannel;
+
+    const btnPhysical = document.getElementById('btn-deposit-channel-physical');
+    const btnGpay = document.getElementById('btn-deposit-channel-gpay');
+    if (btnPhysical) btnPhysical.classList.toggle('active', cleanChannel === 'PHYSICAL');
+    if (btnGpay) btnGpay.classList.toggle('active', cleanChannel === 'UPI');
+
+    const available = getDepositAvailableBalance(cleanChannel);
+    const isUpi = cleanChannel === 'UPI';
+
+    const box = document.getElementById('deposit-avail-cash-box');
+    const labelEl = document.getElementById('deposit-avail-cash-label');
+    const valEl = document.getElementById('deposit-avail-cash-val');
+    const btnAll = document.getElementById('btn-deposit-all-cash');
+    const amtInput = document.getElementById('deposit-stockroom-amount');
+    const notesInput = document.getElementById('deposit-stockroom-notes');
+
+    if (box) {
+      box.style.background = isUpi ? 'rgba(0, 102, 255, 0.08)' : 'rgba(16, 185, 129, 0.08)';
+      box.style.borderColor = isUpi ? 'rgba(0, 102, 255, 0.25)' : 'rgba(16, 185, 129, 0.25)';
+    }
+    if (labelEl) {
+      labelEl.textContent = isUpi ? 'G-Pay / UPI Balance Available' : 'Physical Cash In Drawer';
+    }
+    if (valEl) {
+      valEl.textContent = `₹${available.toLocaleString('en-IN')}`;
+      valEl.style.color = isUpi ? '#0066FF' : '#10B981';
+    }
+    if (btnAll) {
+      btnAll.style.background = isUpi ? 'rgba(0, 102, 255, 0.16)' : 'rgba(16, 185, 129, 0.2)';
+      btnAll.style.color = isUpi ? '#0066FF' : '#10B981';
+      btnAll.style.borderColor = isUpi ? 'rgba(0, 102, 255, 0.35)' : 'rgba(16, 185, 129, 0.4)';
+    }
+    if (amtInput) {
+      amtInput.value = available > 0 ? available : '';
+    }
+    if (notesInput) {
+      const val = notesInput.value.trim();
+      const defaultPhysical = 'End of day cash collection deposit';
+      const defaultPhysicalAlt = 'End of day physical cash collection deposit';
+      const defaultUpi = 'End of day G-Pay / UPI collection deposit';
+      if (!val || val === defaultPhysical || val === defaultPhysicalAlt || val === defaultUpi) {
+        notesInput.value = isUpi ? defaultUpi : defaultPhysicalAlt;
+      }
+    }
+  }
+
   function openDepositStockroomModal() {
     const modal = document.getElementById('modal-deposit-stockroom');
     const counter = CS_Store.getCounter(state.eventKey, state.counterId);
     if (!modal || !counter) return;
 
-    const metrics = CS_Store.getBalancedLedgerMetrics(state.eventKey, 'ALL');
-    const brk = metrics ? (metrics.counterBreakdown || []).find(b => b.id === counter.id) : null;
-    const availableCash = brk ? brk.cashCollection : 0;
-
-    const valEl = document.getElementById('deposit-avail-cash-val');
-    if (valEl) valEl.textContent = `₹${availableCash.toLocaleString('en-IN')}`;
-
-    const amtInput = document.getElementById('deposit-stockroom-amount');
-    if (amtInput) amtInput.value = availableCash > 0 ? availableCash : '';
-
     const staffInput = document.getElementById('deposit-stockroom-staff');
     if (staffInput) staffInput.value = counter.volunteers ? counter.volunteers.split(',')[0].trim() : 'Counter Staff';
 
     const notesInput = document.getElementById('deposit-stockroom-notes');
-    if (notesInput) notesInput.value = 'End of day cash collection deposit';
+    if (notesInput) notesInput.value = 'End of day physical cash collection deposit';
+
+    setDepositStockroomChannel('PHYSICAL');
 
     modal.classList.remove('hidden');
+    const amtInput = document.getElementById('deposit-stockroom-amount');
     if (amtInput) setTimeout(() => amtInput.focus(), 60);
   }
 
@@ -2075,9 +2151,13 @@
     const notesInput = document.getElementById('deposit-stockroom-notes');
     const modal = document.getElementById('modal-deposit-stockroom');
 
+    const channel = state.depositStockroomChannel === 'UPI' ? 'UPI' : 'PHYSICAL';
+    const isUpi = channel === 'UPI';
+    const channelLabel = isUpi ? 'G-Pay / UPI' : 'Physical Cash';
+
     const amount = parseInt(amtInput ? amtInput.value : 0, 10);
     const staff = staffInput ? staffInput.value.trim() : 'Counter Staff';
-    const notes = notesInput ? notesInput.value.trim() : 'End of day cash collection deposit';
+    const notes = (notesInput ? notesInput.value.trim() : '') || (isUpi ? 'End of day G-Pay / UPI collection deposit' : 'End of day physical cash collection deposit');
 
     if (isNaN(amount) || amount <= 0) {
       showToast('Please enter a valid deposit amount (> 0)', 'error');
@@ -2085,12 +2165,9 @@
       return;
     }
 
-    const metrics = CS_Store.getBalancedLedgerMetrics(state.eventKey, 'ALL');
-    const brk = metrics ? (metrics.counterBreakdown || []).find(b => b.id === state.counterId) : null;
-    const availableCash = brk ? brk.cashCollection : 0;
-
-    if (amount > availableCash) {
-      showToast(`Cannot deposit ₹${amount}! Available cash drawer balance is ₹${availableCash}.`, 'error');
+    const availableBal = getDepositAvailableBalance(channel);
+    if (amount > availableBal) {
+      showToast(`Cannot deposit ₹${amount}! Available ${channelLabel} balance is ₹${availableBal.toLocaleString('en-IN')}.`, 'error');
       if (amtInput) amtInput.focus();
       return;
     }
@@ -2101,6 +2178,7 @@
         fromCounterId: state.counterId,
         toCounterId: 'stockroom',
         type: 'CASH',
+        cashChannel: channel,
         amountOrQuantity: amount,
         notes,
         authorizedBy: staff
@@ -2108,7 +2186,7 @@
 
       if (modal) modal.classList.add('hidden');
       CS_Audio.handshakeSuccess();
-      showToast(`₹${amount.toLocaleString('en-IN')} cash collection sent to Central Stockroom! Pending acceptance.`, 'success');
+      showToast(`₹${amount.toLocaleString('en-IN')} (${channelLabel}) sent to Central Stockroom! Pending acceptance.`, 'success');
       renderPOSWorkspace();
     } catch (err) {
       CS_Audio.alertWarning();
@@ -2405,6 +2483,7 @@
           id: tr.id || tr.transfer_id,
           timestamp: tr.initiated_at || tr.timestamp,
           transferType: tr.type,
+          cashChannel: tr.cashChannel || (tr.paymentMode === 'UPI' ? 'UPI' : 'PHYSICAL'),
           copies: tr.copies || (tr.type === 'BOOKS' ? (tr.amountOrQuantity || tr.amount_or_quantity || 0) : 0),
           amount: tr.cashAmount || (tr.type === 'CASH' ? (tr.amountOrQuantity || tr.amount_or_quantity || 0) : 0),
           targetName: tr.toCounterName || tr.toCounterId || tr.to_counter,
@@ -2417,6 +2496,7 @@
           id: tr.id || tr.transfer_id,
           timestamp: tr.resolved_at || tr.initiated_at || tr.timestamp,
           transferType: tr.type,
+          cashChannel: tr.cashChannel || (tr.paymentMode === 'UPI' ? 'UPI' : 'PHYSICAL'),
           copies: tr.copies || (tr.type === 'BOOKS' ? (tr.amountOrQuantity || tr.amount_or_quantity || 0) : 0),
           amount: tr.cashAmount || (tr.type === 'CASH' ? (tr.amountOrQuantity || tr.amount_or_quantity || 0) : 0),
           senderName: tr.fromCounterName || tr.fromCounterId || tr.from_counter,
@@ -2494,6 +2574,7 @@
         });
       } else if (item.kind === 'TRANSFER_SENT') {
         const itemVal = item.transferType === 'CASH' ? `₹${item.amount}` : `${item.copies} bks`;
+        const channelLabel = item.cashChannel === 'UPI' ? 'G-Pay / UPI' : 'Physical Cash';
         const statusColors = {
           PENDING: '#F59E0B',
           ACCEPTED: '#10B981',
@@ -2508,7 +2589,7 @@
             </div>
             <div>
               <div class="history-txn-buyer">Transfer Sent to ${item.targetName}</div>
-              <div class="history-txn-time">${timeStr} • ${item.transferType === 'CASH' ? 'Cash Float' : 'Book Stock'}${item.notes ? ' • "' + item.notes + '"' : ''}</div>
+              <div class="history-txn-time">${timeStr} • ${item.transferType === 'CASH' ? channelLabel : 'Book Stock'}${item.notes ? ' • "' + item.notes + '"' : ''}</div>
             </div>
           </div>
           <div class="history-txn-right">
@@ -2518,6 +2599,7 @@
         `;
       } else if (item.kind === 'TRANSFER_RECEIVED') {
         const itemVal = item.transferType === 'CASH' ? `₹${item.amount}` : `+${item.copies} bks`;
+        const channelLabel = item.cashChannel === 'UPI' ? 'G-Pay / UPI' : 'Physical Cash';
         const statusColors = {
           PENDING: '#F59E0B',
           ACCEPTED: '#10B981',
@@ -2532,7 +2614,7 @@
             </div>
             <div>
               <div class="history-txn-buyer">Transfer Received from ${item.senderName}</div>
-              <div class="history-txn-time">${timeStr} • ${item.transferType === 'CASH' ? 'Cash Float' : 'Book Stock'}${item.notes ? ' • "' + item.notes + '"' : ''}</div>
+              <div class="history-txn-time">${timeStr} • ${item.transferType === 'CASH' ? channelLabel : 'Book Stock'}${item.notes ? ' • "' + item.notes + '"' : ''}</div>
             </div>
           </div>
           <div class="history-txn-right">
@@ -3068,7 +3150,138 @@
     }
   }
 
+  function renderEodCashOverview() {
+    const bodyEl = document.getElementById('eod-cash-overview-body');
+    if (!bodyEl) return;
+
+    const metrics = CS_Store.getBalancedLedgerMetrics(state.eventKey, 'ALL');
+    const brk = (metrics && metrics.counterBreakdown)
+      ? metrics.counterBreakdown.find(b => b.id === state.counterId)
+      : null;
+
+    const rawCash = brk ? (brk.rawCash || 0) : 0;
+    const rawUpi = brk ? (brk.rawUpi || 0) : 0;
+    const netCash = brk ? (brk.cashCollection || 0) : 0;
+    const netUpi = brk ? (brk.upiCollection || 0) : 0;
+    const cashIn = brk ? (brk.cashTransfersReceived || 0) : 0;
+    const cashOut = brk ? (brk.cashTransfersSent || 0) : 0;
+    const upiIn = brk ? (brk.upiTransfersReceived || 0) : 0;
+    const upiOut = brk ? (brk.upiTransfersSent || 0) : 0;
+    const srDepPhys = brk ? (brk.stockRoomDepositPhysical || 0) : 0;
+    const srDepUpi = brk ? (brk.stockRoomDepositUpi || 0) : 0;
+
+    const totalGross = rawCash + rawUpi;
+    const totalNet = netCash + netUpi;
+    const viewMode = state.eodCashView || 'all';
+
+    document.querySelectorAll('.btn-eod-cash-view').forEach(b => {
+      b.classList.toggle('active', b.dataset.eodCashView === viewMode);
+    });
+
+    const fmt = (n) => `₹${(Number(n) || 0).toLocaleString('en-IN')}`;
+
+    if (viewMode === 'physical') {
+      const otherCashSent = Math.max(0, cashOut - srDepPhys);
+      bodyEl.innerHTML = `
+        <div class="eod-cash-hero physical">
+          <div>
+            <div class="eod-cash-hero-label">💵 Physical Cash In Drawer (Net)</div>
+            <div class="eod-cash-hero-val" style="color: #10B981;">${fmt(netCash)}</div>
+          </div>
+          <div style="text-align: right;">
+            <div class="eod-cash-hero-label">Gross Physical Sales &amp; Tips</div>
+            <div style="font-weight: 800; font-size: 1rem; font-family: 'JetBrains Mono', monospace;">${fmt(rawCash)}</div>
+          </div>
+        </div>
+        <div class="eod-cash-tile physical">
+          <div class="eod-cash-detail-list" style="border-top: none; padding-top: 0;">
+            <div class="eod-cash-detail-row"><span>Physical Cash Collected</span><strong>${fmt(rawCash)}</strong></div>
+            <div class="eod-cash-detail-row"><span>Cash Floats / Transfers Received</span><strong style="color: #10B981;">+${fmt(cashIn)}</strong></div>
+            <div class="eod-cash-detail-row"><span>Deposited to Stockroom (Physical)</span><strong style="color: #F59E0B;">-${fmt(srDepPhys)}</strong></div>
+            ${otherCashSent > 0 ? `<div class="eod-cash-detail-row"><span>Other Counter Cash Transfers Out</span><strong style="color: #F59E0B;">-${fmt(otherCashSent)}</strong></div>` : ''}
+            <div class="eod-cash-detail-row" style="border-top: 1px solid var(--border-subtle); padding-top: 6px; margin-top: 4px;">
+              <span style="font-weight: 800; color: var(--text-primary);">Expected Physical Cash</span>
+              <strong style="color: #10B981; font-size: 0.95rem;">${fmt(netCash)}</strong>
+            </div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (viewMode === 'gpay') {
+      const otherUpiSent = Math.max(0, upiOut - srDepUpi);
+      bodyEl.innerHTML = `
+        <div class="eod-cash-hero gpay">
+          <div>
+            <div class="eod-cash-hero-label">📱 G-Pay / UPI Balance (Net)</div>
+            <div class="eod-cash-hero-val" style="color: #0066FF;">${fmt(netUpi)}</div>
+          </div>
+          <div style="text-align: right;">
+            <div class="eod-cash-hero-label">Gross G-Pay Sales &amp; Tips</div>
+            <div style="font-weight: 800; font-size: 1rem; font-family: 'JetBrains Mono', monospace;">${fmt(rawUpi)}</div>
+          </div>
+        </div>
+        <div class="eod-cash-tile gpay">
+          <div class="eod-cash-detail-list" style="border-top: none; padding-top: 0;">
+            <div class="eod-cash-detail-row"><span>G-Pay / UPI Collected</span><strong>${fmt(rawUpi)}</strong></div>
+            ${upiIn > 0 ? `<div class="eod-cash-detail-row"><span>G-Pay Transfers Received</span><strong style="color: #0066FF;">+${fmt(upiIn)}</strong></div>` : ''}
+            <div class="eod-cash-detail-row"><span>Deposited to Stockroom (G-Pay)</span><strong style="color: #F59E0B;">-${fmt(srDepUpi)}</strong></div>
+            ${otherUpiSent > 0 ? `<div class="eod-cash-detail-row"><span>Other G-Pay Transfers Out</span><strong style="color: #F59E0B;">-${fmt(otherUpiSent)}</strong></div>` : ''}
+            <div class="eod-cash-detail-row" style="border-top: 1px solid var(--border-subtle); padding-top: 6px; margin-top: 4px;">
+              <span style="font-weight: 800; color: var(--text-primary);">Remaining G-Pay Balance</span>
+              <strong style="color: #0066FF; font-size: 0.95rem;">${fmt(netUpi)}</strong>
+            </div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    // Default: 'all' (Combined Full View with Separate Physical Cash & G-Pay Cards)
+    bodyEl.innerHTML = `
+      <div class="eod-cash-hero">
+        <div>
+          <div class="eod-cash-hero-label">Full Cash Balance (Physical + G-Pay Remaining)</div>
+          <div class="eod-cash-hero-val">${fmt(totalNet)}</div>
+        </div>
+        <div style="text-align: right;">
+          <div class="eod-cash-hero-label">Total Gross Collected</div>
+          <div style="font-weight: 800; font-size: 1rem; font-family: 'JetBrains Mono', monospace; color: #10B981;">${fmt(totalGross)}</div>
+        </div>
+      </div>
+      <div class="eod-cash-split-grid">
+        <div class="eod-cash-tile physical">
+          <div class="eod-cash-tile-head">
+            <span style="color: #10B981;">💵 Physical Cash</span>
+            <span style="font-size: 0.7rem; color: var(--text-muted);">Drawer</span>
+          </div>
+          <div class="eod-cash-tile-net" style="color: #10B981;">${fmt(netCash)}</div>
+          <div class="eod-cash-detail-list">
+            <div class="eod-cash-detail-row"><span>Collected</span><strong>${fmt(rawCash)}</strong></div>
+            <div class="eod-cash-detail-row"><span>Floats In</span><strong>+${fmt(cashIn)}</strong></div>
+            <div class="eod-cash-detail-row"><span>Deposited / Out</span><strong>-${fmt(cashOut)}</strong></div>
+          </div>
+        </div>
+        <div class="eod-cash-tile gpay">
+          <div class="eod-cash-tile-head">
+            <span style="color: #0066FF;">📱 G-Pay / UPI</span>
+            <span style="font-size: 0.7rem; color: var(--text-muted);">Digital</span>
+          </div>
+          <div class="eod-cash-tile-net" style="color: #0066FF;">${fmt(netUpi)}</div>
+          <div class="eod-cash-detail-list">
+            <div class="eod-cash-detail-row"><span>Collected</span><strong>${fmt(rawUpi)}</strong></div>
+            <div class="eod-cash-detail-row"><span>Deposited / Out</span><strong>-${fmt(upiOut)}</strong></div>
+            <div class="eod-cash-detail-row"><span>To Stockroom</span><strong>${fmt(srDepUpi)}</strong></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function updateDenominationCalculations() {
+    renderEodCashOverview();
+
     const denomInputs = document.querySelectorAll('.denom-input');
     let countedTotal = 0;
     denomInputs.forEach(inp => {
@@ -3424,8 +3637,16 @@
     // Stock Room Cash Vault KPI
     const srCashVaultEl = document.getElementById('sr-kpi-cash-vault');
     if (srCashVaultEl) srCashVaultEl.textContent = `₹${(metrics.stockRoomCash || 0).toLocaleString('en-IN')}`;
+    const srCashVaultSubEl = document.getElementById('sr-kpi-cash-vault-sub');
+    if (srCashVaultSubEl) {
+      srCashVaultSubEl.textContent = `Physical: ₹${(metrics.stockRoomPhysicalCash || 0).toLocaleString('en-IN')} • G-Pay: ₹${(metrics.stockRoomUpiCash || 0).toLocaleString('en-IN')}`;
+    }
     const srTotalVaultCashEl = document.getElementById('sr-total-vault-cash');
     if (srTotalVaultCashEl) srTotalVaultCashEl.textContent = `₹${(metrics.stockRoomCash || 0).toLocaleString('en-IN')}`;
+    const srTotalVaultBreakdownEl = document.getElementById('sr-total-vault-breakdown');
+    if (srTotalVaultBreakdownEl) {
+      srTotalVaultBreakdownEl.textContent = `(Physical: ₹${(metrics.stockRoomPhysicalCash || 0).toLocaleString('en-IN')} | G-Pay: ₹${(metrics.stockRoomUpiCash || 0).toLocaleString('en-IN')})`;
+    }
 
     // 3.2 Individual Counters Live Stock Status Monitor
     const counters = event.counters || [];
@@ -3593,6 +3814,10 @@
       } else {
         stockroomTransfers.forEach(t => {
           const isDeposit = (t.toCounterId === 'stockroom' || t.to_counter === 'stockroom');
+          const isUpiDeposit = t.cashChannel === 'UPI' || t.paymentMode === 'UPI';
+          const channelTag = isUpiDeposit
+            ? `<span class="stock-pill" style="font-size: 0.68rem; background: rgba(0, 102, 255, 0.12); color: #0066FF; border-color: rgba(0, 102, 255, 0.35);">📱 G-Pay / UPI</span>`
+            : `<span class="stock-pill" style="font-size: 0.68rem; background: rgba(16, 185, 129, 0.12); color: #10B981; border-color: rgba(16, 185, 129, 0.35);">💵 Physical</span>`;
           const counterName = isDeposit ? (t.fromCounterName || t.fromCounterId) : (t.toCounterName || t.toCounterId);
           const tr = document.createElement('tr');
           const isPending = t.status === 'PENDING';
@@ -3622,10 +3847,11 @@
             <td>
               <span style="font-weight: 700; color: ${isDeposit ? '#10B981' : '#0066FF'};">
                 ${isDeposit ? '📥 Counter Deposit' : '📤 Float Outflow'}
-              </span>
+              </span><br>
+              ${channelTag}
             </td>
             <td><strong>${counterName}</strong></td>
-            <td><strong style="color: ${isDeposit ? '#10B981' : '#0066FF'}; font-size: 1.05rem;">₹${(t.cashAmount || t.amountOrQuantity || 0).toLocaleString('en-IN')}</strong></td>
+            <td><strong style="color: ${isUpiDeposit ? '#0066FF' : (isDeposit ? '#10B981' : '#0066FF')}; font-size: 1.05rem;">₹${(t.cashAmount || t.amountOrQuantity || 0).toLocaleString('en-IN')}</strong></td>
             <td>${new Date(t.timestamp || t.initiated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
             <td><span class="stock-pill" style="color: ${statusColor}; border-color: ${statusColor}; font-size: 0.74rem;">${t.status}</span></td>
             <td>
@@ -3646,7 +3872,7 @@
                   responderName: 'Stock Room Keeper'
                 });
                 CS_Audio.handshakeSuccess();
-                showToast(`Accepted ₹${t.cashAmount || t.amountOrQuantity} cash deposit into Central Vault!`, 'success');
+                showToast(`Accepted ₹${t.cashAmount || t.amountOrQuantity} (${isUpiDeposit ? 'G-Pay / UPI' : 'Physical Cash'}) deposit into Central Vault!`, 'success');
                 renderStockRoomWorkspace();
               } catch (e) {
                 CS_Audio.alertWarning();
@@ -4055,6 +4281,8 @@
       const tr = document.createElement('tr');
       const timeStr = t.timestamp ? new Date(t.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
       const isBooks = (t.type || 'BOOKS') === 'BOOKS';
+      const isUpiCash = !isBooks && (t.cashChannel === 'UPI' || t.paymentMode === 'UPI');
+      const typeLabel = isBooks ? '📚 BOOKS' : (isUpiCash ? '📱 G-PAY / UPI' : '💵 PHYSICAL CASH');
       const status = t.status || 'ACCEPTED';
 
       let statusStyle = 'background: #EFF6FF; color: #1D4ED8;';
@@ -4067,7 +4295,7 @@
         <td>${timeStr}</td>
         <td><strong>${t.fromCounterName || t.fromCounterId}</strong></td>
         <td><strong>${t.toCounterName || t.toCounterId}</strong></td>
-        <td><span class="stock-pill" style="font-size: 0.72rem;">${isBooks ? '📚 BOOKS' : '💵 CASH'}</span></td>
+        <td><span class="stock-pill" style="font-size: 0.72rem;">${typeLabel}</span></td>
         <td><strong>${isBooks ? t.amountOrQuantity + ' copies' : '₹' + Number(t.amountOrQuantity).toLocaleString('en-IN')}</strong></td>
         <td style="font-size: 0.8rem; color: var(--text-secondary);">${t.notes || '—'}</td>
         <td><span class="stock-pill" style="${statusStyle}">${status}</span></td>

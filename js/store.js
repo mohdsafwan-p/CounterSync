@@ -1228,7 +1228,7 @@ class CounterSyncStore {
   }
 
   // --- Inter-Counter Transfers (Books & Cash) with Two-Way Handshake ---
-  initiateInterCounterTransfer({ eventKey, fromCounterId, toCounterId, type = "BOOKS", amountOrQuantity, notes, authorizedBy }) {
+  initiateInterCounterTransfer({ eventKey, fromCounterId, toCounterId, type = "BOOKS", cashChannel = "PHYSICAL", amountOrQuantity, notes, authorizedBy }) {
     const data = this.getData();
     const event = data.events[eventKey];
     if (!event) throw new Error("Event not found");
@@ -1252,6 +1252,9 @@ class CounterSyncStore {
     if (!source || !dest) throw new Error("Counter not found");
 
     const transferType = (type || "BOOKS").toUpperCase();
+    const normalizedChannel = (String(cashChannel || "PHYSICAL").toUpperCase() === "UPI" || String(cashChannel || "").toUpperCase() === "GPAY")
+      ? "UPI"
+      : "PHYSICAL";
 
     if (transferType === "BOOKS") {
       if (source.isStockroom) {
@@ -1271,12 +1274,19 @@ class CounterSyncStore {
       if (source.isStockroom) {
         // Stock room disbursing cash float to counter
       } else {
-        // Calculate sender counter's current cash in drawer
+        // Calculate sender counter's current physical cash or G-Pay/UPI balance
         const metrics = this.getBalancedLedgerMetrics(eventKey, "ALL");
         const senderBreakdown = metrics ? metrics.counterBreakdown.find(b => b.id === source.id) : null;
-        const availableCash = senderBreakdown ? senderBreakdown.cashCollection : 0;
-        if (availableCash < count) {
-          throw new Error(`Insufficient cash! Counter ${source.name} has only ₹${availableCash} cash recorded.`);
+        if (normalizedChannel === "UPI") {
+          const availableUpi = senderBreakdown ? senderBreakdown.upiCollection : 0;
+          if (availableUpi < count) {
+            throw new Error(`Insufficient G-Pay / UPI balance! Counter ${source.name} has only ₹${availableUpi} G-Pay collection available.`);
+          }
+        } else {
+          const availableCash = senderBreakdown ? senderBreakdown.cashCollection : 0;
+          if (availableCash < count) {
+            throw new Error(`Insufficient physical cash! Counter ${source.name} has only ₹${availableCash} cash recorded.`);
+          }
         }
       }
     } else {
@@ -1286,10 +1296,18 @@ class CounterSyncStore {
     const transferId = `trf_${Date.now().toString(36)}_${Math.random().toString(36).substr(2, 4)}`;
     const nowIso = new Date().toISOString();
 
+    const defaultCashNote = source.isStockroom
+      ? "Cash float disbursement"
+      : (normalizedChannel === "UPI"
+        ? "G-Pay / UPI collection deposit to stockroom"
+        : "Physical cash collection deposit to stockroom");
+
     const transfer = {
       id: `TRF-${Date.now().toString().slice(-5)}`,
       transfer_id: transferId,
       type: transferType,
+      cashChannel: transferType === "CASH" ? normalizedChannel : null,
+      paymentMode: transferType === "CASH" ? (normalizedChannel === "UPI" ? "UPI" : "CASH") : null,
       fromCounterId: source.id,
       from_counter: source.id,
       fromCounterName: source.name,
@@ -1300,7 +1318,7 @@ class CounterSyncStore {
       amount_or_quantity: count,
       copies: transferType === "BOOKS" ? count : 0,
       cashAmount: transferType === "CASH" ? count : 0,
-      notes: notes || (transferType === "CASH" ? (source.isStockroom ? "Cash float disbursement" : "Cash collection deposit to stockroom") : "Inter-counter books transfer"),
+      notes: notes || (transferType === "CASH" ? defaultCashNote : "Inter-counter books transfer"),
       status: "PENDING",
       initiated_at: nowIso,
       timestamp: nowIso,
@@ -1475,16 +1493,30 @@ class CounterSyncStore {
   }
 
   // Stock Room Cash & Transfers Helpers
-  getStockRoomCashBalance(eventKey) {
+  getStockRoomCashBreakdown(eventKey) {
     const event = this.getEvent(eventKey);
-    if (!event) return 0;
-    const acceptedDeposits = (event.transfers || [])
-      .filter(t => (t.toCounterId === 'stockroom' || t.to_counter === 'stockroom') && t.type === 'CASH' && t.status === 'ACCEPTED')
-      .reduce((sum, t) => sum + (t.cashAmount || t.amountOrQuantity || t.amount_or_quantity || 0), 0);
-    const sentFloats = (event.transfers || [])
-      .filter(t => (t.fromCounterId === 'stockroom' || t.from_counter === 'stockroom') && t.type === 'CASH' && (t.status === 'ACCEPTED' || t.status === 'PENDING'))
-      .reduce((sum, t) => sum + (t.cashAmount || t.amountOrQuantity || t.amount_or_quantity || 0), 0);
-    return Math.max(0, acceptedDeposits - sentFloats);
+    if (!event) return { physical: 0, upi: 0, total: 0 };
+
+    const isUpiTransfer = (t) => (t.cashChannel === 'UPI' || t.paymentMode === 'UPI');
+    const getAmt = (t) => (t.cashAmount || t.amountOrQuantity || t.amount_or_quantity || 0);
+
+    const transfers = event.transfers || [];
+    const deposits = transfers.filter(t => (t.toCounterId === 'stockroom' || t.to_counter === 'stockroom') && t.type === 'CASH' && t.status === 'ACCEPTED');
+    const floats = transfers.filter(t => (t.fromCounterId === 'stockroom' || t.from_counter === 'stockroom') && t.type === 'CASH' && (t.status === 'ACCEPTED' || t.status === 'PENDING'));
+
+    const physicalDeposits = deposits.filter(t => !isUpiTransfer(t)).reduce((s, t) => s + getAmt(t), 0);
+    const physicalFloats = floats.filter(t => !isUpiTransfer(t)).reduce((s, t) => s + getAmt(t), 0);
+
+    const upiDeposits = deposits.filter(t => isUpiTransfer(t)).reduce((s, t) => s + getAmt(t), 0);
+    const upiFloats = floats.filter(t => isUpiTransfer(t)).reduce((s, t) => s + getAmt(t), 0);
+
+    const physical = Math.max(0, physicalDeposits - physicalFloats);
+    const upi = Math.max(0, upiDeposits - upiFloats);
+    return { physical, upi, total: physical + upi };
+  }
+
+  getStockRoomCashBalance(eventKey) {
+    return this.getStockRoomCashBreakdown(eventKey).total;
   }
 
   getPendingTransfersForStockRoom(eventKey) {
@@ -1890,16 +1922,36 @@ class CounterSyncStore {
       const cSold = (filterDate === "ALL") ? allTimeSold : cTxns.filter(t => t.type === "SALE" || t.type === "PREORDER_FULFILLMENT").reduce((s, t) => s + (t.copies || 0), 0);
       const cVip = (filterDate === "ALL") ? allTimeVip : cTxns.filter(t => t.paymentMode === "FREE_VIP" || t.type === "VIP").reduce((s, t) => s + (t.copies || 0), 0);
 
-      // Cash float transfers between counters and Stock Room
+      // Cash & G-Pay/UPI transfers between counters and Stock Room
+      const isUpiTransfer = (t) => (t.cashChannel === "UPI" || t.paymentMode === "UPI");
+      const getCashAmt = (t) => (t.cashAmount || t.amountOrQuantity || t.amount_or_quantity || 0);
+
       const cashTransfersReceived = (event.transfers || [])
-        .filter(t => (t.toCounterId === counter.id || t.to_counter === counter.id) && t.type === "CASH" && t.status === "ACCEPTED")
-        .reduce((s, t) => s + (t.cashAmount || t.amountOrQuantity || t.amount_or_quantity || 0), 0);
+        .filter(t => (t.toCounterId === counter.id || t.to_counter === counter.id) && t.type === "CASH" && !isUpiTransfer(t) && t.status === "ACCEPTED")
+        .reduce((s, t) => s + getCashAmt(t), 0);
 
       const cashTransfersSent = (event.transfers || [])
-        .filter(t => (t.fromCounterId === counter.id || t.from_counter === counter.id) && t.type === "CASH" && (t.status === "ACCEPTED" || t.status === "PENDING"))
-        .reduce((s, t) => s + (t.cashAmount || t.amountOrQuantity || t.amount_or_quantity || 0), 0);
+        .filter(t => (t.fromCounterId === counter.id || t.from_counter === counter.id) && t.type === "CASH" && !isUpiTransfer(t) && (t.status === "ACCEPTED" || t.status === "PENDING"))
+        .reduce((s, t) => s + getCashAmt(t), 0);
+
+      const upiTransfersReceived = (event.transfers || [])
+        .filter(t => (t.toCounterId === counter.id || t.to_counter === counter.id) && t.type === "CASH" && isUpiTransfer(t) && t.status === "ACCEPTED")
+        .reduce((s, t) => s + getCashAmt(t), 0);
+
+      const upiTransfersSent = (event.transfers || [])
+        .filter(t => (t.fromCounterId === counter.id || t.from_counter === counter.id) && t.type === "CASH" && isUpiTransfer(t) && (t.status === "ACCEPTED" || t.status === "PENDING"))
+        .reduce((s, t) => s + getCashAmt(t), 0);
+
+      const stockRoomDepositPhysical = (event.transfers || [])
+        .filter(t => (t.fromCounterId === counter.id || t.from_counter === counter.id) && (t.toCounterId === 'stockroom' || t.to_counter === 'stockroom') && t.type === "CASH" && !isUpiTransfer(t) && (t.status === "ACCEPTED" || t.status === "PENDING"))
+        .reduce((s, t) => s + getCashAmt(t), 0);
+
+      const stockRoomDepositUpi = (event.transfers || [])
+        .filter(t => (t.fromCounterId === counter.id || t.from_counter === counter.id) && (t.toCounterId === 'stockroom' || t.to_counter === 'stockroom') && t.type === "CASH" && isUpiTransfer(t) && (t.status === "ACCEPTED" || t.status === "PENDING"))
+        .reduce((s, t) => s + getCashAmt(t), 0);
 
       const netCash = Math.max(0, rawCash + cashTransfersReceived - cashTransfersSent);
+      const netUpi = Math.max(0, cUpi + upiTransfersReceived - upiTransfersSent);
 
       // Micro-donations for this counter
       const counterDonations = allDonations.filter(d => d.counter_id === counter.id);
@@ -1911,13 +1963,19 @@ class CounterSyncStore {
         copiesSold: cSold,
         copiesVip: cVip,
         currentStock: physicalStock,
+        rawCash,
+        rawUpi: cUpi,
         cashCollection: netCash,
-        upiCollection: cUpi,
-        totalNetCollection: netCash + cUpi,
+        upiCollection: netUpi,
+        totalNetCollection: netCash + netUpi,
         donationAmount: cDonationAmt,
         donationCount: counterDonations.length,
         cashTransfersReceived,
-        cashTransfersSent
+        cashTransfersSent,
+        upiTransfersReceived,
+        upiTransfersSent,
+        stockRoomDepositPhysical,
+        stockRoomDepositUpi
       };
     });
 
@@ -1931,6 +1989,7 @@ class CounterSyncStore {
 
     // 6. Grand Unsold Balance
     const grandUnsoldBalance = reserveInStockRoom + activeCountersStock + inTransitStock;
+    const srCashBreakdown = this.getStockRoomCashBreakdown(eventKey);
 
     return {
       netPressInflow,
@@ -1950,7 +2009,9 @@ class CounterSyncStore {
       fulfilledPreOrders,
       pendingPreOrders,
       counterBreakdown,
-      stockRoomCash: this.getStockRoomCashBalance(eventKey)
+      stockRoomCash: srCashBreakdown.total,
+      stockRoomPhysicalCash: srCashBreakdown.physical,
+      stockRoomUpiCash: srCashBreakdown.upi
     };
   }
 

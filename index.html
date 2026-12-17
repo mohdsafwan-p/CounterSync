@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800;900&family=Manjari:wght@400;700&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Bulletproof Standalone CSS -->
-  <link rel="stylesheet" href="./css/style.css?v=31">
+  <link rel="stylesheet" href="./css/style.css?v=32">
 </head>
 <body>
   <div id="app">
@@ -496,6 +496,27 @@
 
         <!-- TAB 4: END OF DAY (Image 4) -->
         <div id="tab-pane-endofday" class="dock-content-pane hidden">
+          <!-- 0. Full Cash Collection Overview (Separate G-Pay & Physical Cash View) -->
+          <div class="eod-cash-overview-card" id="eod-cash-overview-card">
+            <div class="eod-cash-overview-head">
+              <div>
+                <div class="calc-head-title" style="display: flex; align-items: center; gap: 6px;">
+                  <span>💰</span>
+                  <span>Collection Summary</span>
+                </div>
+                <div class="calc-head-sub">Separate view of Physical Cash &amp; G-Pay / UPI</div>
+              </div>
+              <div class="eod-cash-view-tabs" id="eod-cash-view-tabs" role="tablist" aria-label="Cash View Mode">
+                <button type="button" class="btn-eod-cash-view active" data-eod-cash-view="all">Full (All)</button>
+                <button type="button" class="btn-eod-cash-view" data-eod-cash-view="physical">Physical</button>
+                <button type="button" class="btn-eod-cash-view" data-eod-cash-view="gpay">G-Pay</button>
+              </div>
+            </div>
+            <div id="eod-cash-overview-body">
+              <!-- Dynamically rendered by updateDenominationCalculations / renderEodCashOverview -->
+            </div>
+          </div>
+
           <!-- 1. Deposit Collection to Stockroom Card -->
           <div class="eod-transfer-banner eod-deposit-stockroom-banner" style="background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(5, 150, 105, 0.05)); border: 1px solid rgba(16, 185, 129, 0.35); margin-bottom: 12px;">
             <div class="eod-transfer-info">
@@ -503,10 +524,10 @@
                 <span class="eod-transfer-icon" style="background: rgba(16, 185, 129, 0.2); color: #10B981;">🏦</span>
                 <span class="eod-transfer-heading" style="color: #10B981;">Deposit Collection to Stockroom</span>
               </div>
-              <div class="eod-transfer-desc">Securely transfer physical cash collection to the Central Stockroom vault</div>
+              <div class="eod-transfer-desc">Transfer physical cash or G-Pay / UPI collection to the Central Stockroom vault</div>
             </div>
             <button type="button" class="btn-transfer-blue" id="btn-open-deposit-stockroom" style="background: #10B981; border-color: #10B981;">
-              Deposit Cash
+              Deposit Collection
             </button>
           </div>
 
@@ -749,7 +770,7 @@
           <div class="kpi-tile" style="border-top: 4px solid #10B981; background: rgba(16, 185, 129, 0.05);">
             <div class="kpi-tile-title">Stock Room Cash Vault</div>
             <div id="sr-kpi-cash-vault" class="kpi-tile-value text-emerald">₹0</div>
-            <div class="kpi-tile-sub">Total cash deposited by counters</div>
+            <div class="kpi-tile-sub" id="sr-kpi-cash-vault-sub">Physical: ₹0 • G-Pay: ₹0</div>
           </div>
         </div>
 
@@ -854,7 +875,8 @@
               <span class="stock-pill" id="sr-pending-cash-count" style="background: rgba(16, 185, 129, 0.15); color: #10B981;">0 Pending</span>
             </div>
             <div style="font-size: 0.82rem; color: var(--text-secondary);">
-              Vault Total: <strong id="sr-total-vault-cash" style="color: #10B981; font-weight: 800;">₹0</strong> physical cash
+              Vault Total: <strong id="sr-total-vault-cash" style="color: #10B981; font-weight: 800;">₹0</strong>
+              <span id="sr-total-vault-breakdown" style="font-size: 0.78rem; color: var(--text-muted); margin-left: 4px;">(Physical: ₹0 | G-Pay: ₹0)</span>
             </div>
           </div>
           <table class="cs-table">
@@ -2141,17 +2163,30 @@
           </div>
           <button class="modal-close-btn" data-close-modal="modal-deposit-stockroom">✕</button>
         </div>
-        <p style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 16px;">
-          Transfer collected cash from counter cash drawer directly to the Central Stockroom vault.
+        <p style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 14px;">
+          Transfer collected physical cash or G-Pay / UPI directly to the Central Stockroom vault.
         </p>
 
-        <!-- Current Cash in Drawer -->
-        <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;">
+        <!-- Collection Mode Selector (Physical Cash vs G-Pay / UPI) -->
+        <div style="margin-bottom: 14px;">
+          <label class="input-label">Collection Mode *</label>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <button type="button" id="btn-deposit-channel-physical" class="pay-mode-card cash active" style="padding: 10px 12px; justify-content: center;">
+              <span style="font-size: 0.9rem; font-weight: 800;">💵 Physical Cash</span>
+            </button>
+            <button type="button" id="btn-deposit-channel-gpay" class="pay-mode-card upi" style="padding: 10px 12px; justify-content: center;">
+              <span style="font-size: 0.9rem; font-weight: 800;">📱 G-Pay / UPI</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Current Available Balance -->
+        <div id="deposit-avail-cash-box" style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 10px;">
           <div>
-            <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Cash In Drawer</div>
+            <div id="deposit-avail-cash-label" style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Physical Cash In Drawer</div>
             <div id="deposit-avail-cash-val" style="font-size: 1.35rem; font-weight: 800; color: #10B981; font-family: monospace;">₹0</div>
           </div>
-          <button type="button" id="btn-deposit-all-cash" class="btn-pill" style="background: rgba(16, 185, 129, 0.2); color: #10B981; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 0.78rem; font-weight: 700; padding: 6px 12px;">
+          <button type="button" id="btn-deposit-all-cash" class="btn-pill" style="background: rgba(16, 185, 129, 0.2); color: #10B981; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 0.78rem; font-weight: 700; padding: 6px 12px; cursor: pointer;">
             Deposit Full Amount
           </button>
         </div>
@@ -2601,7 +2636,7 @@
   <script src="./js/firebase-config.js?v=31"></script>
   <script src="./js/qrcode.js?v=20"></script>
   <script src="./js/seed.js?v=20"></script>
-  <script src="./js/store.js?v=31"></script>
-  <script src="./js/app.js?v=31"></script>
+  <script src="./js/store.js?v=32"></script>
+  <script src="./js/app.js?v=32"></script>
 </body>
 </html>
