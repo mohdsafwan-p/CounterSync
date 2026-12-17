@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800;900&family=Manjari:wght@400;700&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Bulletproof Standalone CSS -->
-  <link rel="stylesheet" href="./css/style.css?v=32">
+  <link rel="stylesheet" href="./css/style.css?v=33">
 </head>
 <body>
   <div id="app">
@@ -1289,9 +1289,19 @@
 
         <!-- Public WhatsApp Pre-Orders & Courier Bookings Register -->
         <div class="data-table-wrapper" id="admin-preorders-wrapper" style="margin-top: 20px;">
-          <div class="data-table-header">
-            <h3>🎟️ Pre-Orders &amp; Courier Bookings Register</h3>
-            <span class="stock-pill" id="admin-preorders-count-pill" style="background: rgba(245, 158, 11, 0.15); color: #D97706; border-color: rgba(245, 158, 11, 0.35);">0 Pre-Orders</span>
+          <div class="data-table-header" style="flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <h3>🎟️ Pre-Orders &amp; Courier Bookings Register</h3>
+              <span class="stock-pill" id="admin-preorders-count-pill" style="background: rgba(245, 158, 11, 0.15); color: #D97706; border-color: rgba(245, 158, 11, 0.35);">0 Pre-Orders</span>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <button type="button" id="btn-admin-open-add-preorder" class="btn-pill btn-pill-primary" style="font-size: 0.78rem; padding: 7px 14px; font-weight: 800;">
+                + Add Pre-Order
+              </button>
+              <button type="button" id="btn-export-preorders-excel" class="btn-pill" style="background: linear-gradient(135deg, #10B981, #059669); color: #FFFFFF; border: none; font-size: 0.78rem; padding: 7px 14px; font-weight: 800;">
+                📊 Download Excel
+              </button>
+            </div>
           </div>
           <table class="cs-table">
             <thead>
@@ -2339,6 +2349,94 @@
       </div>
     </div>
 
+    <!-- Admin Manual Add Pre-Order Modal -->
+    <div id="modal-admin-add-preorder" class="modal-overlay hidden">
+      <div class="modal-content" style="max-width: 480px;">
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 1.35rem;">🎟️</span>
+            <h3 style="font-weight: 800; margin: 0;">Add Manual Pre-Order</h3>
+          </div>
+          <button class="modal-close-btn" data-close-modal="modal-admin-add-preorder">✕</button>
+        </div>
+        <p style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 14px;">
+          Create a pre-order entry directly from the Admin Dashboard with auto-generated Token ID.
+        </p>
+
+        <form id="form-admin-add-preorder">
+          <div style="margin-bottom: 12px;">
+            <label class="input-label" for="admin-po-name">Customer Full Name *</label>
+            <input type="text" id="admin-po-name" required placeholder="e.g. Muhammed Nihal">
+          </div>
+
+          <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 12px;">
+            <div>
+              <label class="input-label" for="admin-po-phone">WhatsApp Number (10 Digits) *</label>
+              <input type="tel" id="admin-po-phone" class="font-mono" maxlength="10" required placeholder="e.g. 9847012345">
+            </div>
+            <div>
+              <label class="input-label" for="admin-po-qty">Quantity *</label>
+              <input type="number" id="admin-po-qty" class="font-mono" min="1" max="500" value="1" required>
+            </div>
+          </div>
+
+          <div style="margin-bottom: 12px;">
+            <label class="input-label">Delivery Type *</label>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <button type="button" id="btn-admin-po-pickup" class="pay-mode-card cash active" style="padding: 10px 12px; justify-content: center;">
+                <span style="font-size: 0.86rem; font-weight: 800;">🏪 Counter Pickup</span>
+              </button>
+              <button type="button" id="btn-admin-po-courier" class="pay-mode-card upi" style="padding: 10px 12px; justify-content: center;">
+                <span id="admin-po-courier-btn-label" style="font-size: 0.86rem; font-weight: 800;">🚚 Courier Delivery</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="admin-po-courier-fields" class="hidden" style="background: rgba(0, 102, 255, 0.05); border: 1px solid rgba(0, 102, 255, 0.22); border-radius: 12px; padding: 12px; margin-bottom: 12px;">
+            <div style="margin-bottom: 10px;">
+              <label class="input-label" for="admin-po-address">Delivery Address *</label>
+              <input type="text" id="admin-po-address" placeholder="House/Flat, Street, Landmark, City">
+            </div>
+            <div>
+              <label class="input-label" for="admin-po-pincode">6-Digit PIN Code *</label>
+              <input type="tel" id="admin-po-pincode" class="font-mono" maxlength="6" placeholder="e.g. 673001">
+            </div>
+          </div>
+
+          <div style="margin-bottom: 12px;">
+            <label class="input-label">Payment Type *</label>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <button type="button" id="btn-admin-po-pay-paid" class="pay-mode-card upi" style="padding: 10px 12px; justify-content: center;">
+                <span style="font-size: 0.85rem; font-weight: 800;">✓ Paid (UPI)</span>
+              </button>
+              <button type="button" id="btn-admin-po-pay-pickup" class="pay-mode-card cash active" style="padding: 10px 12px; justify-content: center;">
+                <span style="font-size: 0.85rem; font-weight: 800;">💵 Pay on Pickup</span>
+              </button>
+            </div>
+          </div>
+
+          <div style="margin-bottom: 14px;">
+            <label class="input-label" for="admin-po-notes">Notes (Optional)</label>
+            <input type="text" id="admin-po-notes" placeholder="Optional staff note">
+          </div>
+
+          <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 12px; padding: 10px 14px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-size: 0.82rem; font-weight: 700; color: var(--text-secondary);">Order Total</span>
+            <strong id="admin-po-total-preview" class="font-mono" style="font-size: 1.15rem; color: #10B981;">₹100</strong>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 10px;">
+            <button type="button" class="btn-pill btn-pill-subtle" data-close-modal="modal-admin-add-preorder" style="height: 46px; font-weight: 700;">
+              Cancel
+            </button>
+            <button type="submit" class="btn-complete-sale press-effect" style="height: 46px; font-weight: 800; font-size: 0.95rem;">
+              Save Pre-Order ✓
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- 3. Simplified PIN-Protected Transaction Cancellation Dialog -->
     <div id="modal-void-txn" class="modal-overlay hidden">
       <div class="modal-content" style="max-width: 390px; text-align: center;">
@@ -2628,6 +2726,8 @@
   <!-- Scripts -->
   <!-- Universal QR Scanner SDK (html5-qrcode) -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- SheetJS Excel (.xlsx) Export SDK (with built-in offline .xls XML fallback) -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
   <!-- Firebase v10 Compat SDK (App, Auth, Firestore, Analytics) -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
@@ -2636,7 +2736,7 @@
   <script src="./js/firebase-config.js?v=31"></script>
   <script src="./js/qrcode.js?v=20"></script>
   <script src="./js/seed.js?v=20"></script>
-  <script src="./js/store.js?v=32"></script>
-  <script src="./js/app.js?v=32"></script>
+  <script src="./js/store.js?v=33"></script>
+  <script src="./js/app.js?v=33"></script>
 </body>
 </html>

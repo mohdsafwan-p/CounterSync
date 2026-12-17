@@ -108,7 +108,9 @@
     activeHandoverPreOrder: null,
     activeHandoverCollectMode: 'CASH',
     eodCashView: 'all', // 'all' | 'physical' | 'gpay'
-    depositStockroomChannel: 'PHYSICAL' // 'PHYSICAL' | 'UPI'
+    depositStockroomChannel: 'PHYSICAL', // 'PHYSICAL' | 'UPI'
+    adminPoDelivery: 'PICKUP',
+    adminPoPaymentType: 'PAY_ON_PICKUP'
   };
 
   // --- DOM Elements Cache ---
@@ -2408,8 +2410,9 @@
     const countEl = document.getElementById('counter-ledger-count');
     if (!container || !event) return;
 
-    // 1. Calculate Shift Donations for Active Counter (Requirement 3: Summary Badges)
-    const counterDonations = (event.donations || []).filter(d => d.counter_id === state.counterId);
+    // 1. Calculate Shift Donations for Active Counter (exclude voided/cancelled donations)
+    const isDonVoided = (d) => (typeof CS_Store.isDonationVoided === 'function' ? CS_Store.isDonationVoided(event, d) : !!d.voided);
+    const counterDonations = (event.donations || []).filter(d => d.counter_id === state.counterId && !isDonVoided(d));
     let cashDonations = 0;
     let gpayDonations = 0;
     counterDonations.forEach(d => {
@@ -2691,7 +2694,7 @@
 
       if (el.modalVoidTxn) el.modalVoidTxn.classList.add('hidden');
       CS_Audio.alertWarning();
-      showToast('Sale Cancelled! Copies & pre-order status restored.', 'success');
+      showToast('Cancelled! Totals & inventory updated.', 'success');
       renderPOSWorkspace();
       renderPreOrdersList();
       renderCounterShiftLedger();
@@ -4032,6 +4035,92 @@
 
     document.getElementById('btn-save-event-settings').addEventListener('click', handleSaveEventSettings);
 
+    // Pre-Orders Excel Download & Manual Add Pre-Order (Admin Dashboard)
+    const btnExportPreOrdersExcel = document.getElementById('btn-export-preorders-excel');
+    if (btnExportPreOrdersExcel) {
+      btnExportPreOrdersExcel.addEventListener('click', exportPreOrdersExcel);
+    }
+
+    const btnOpenAdminAddPo = document.getElementById('btn-admin-open-add-preorder');
+    if (btnOpenAdminAddPo) {
+      btnOpenAdminAddPo.addEventListener('click', openAdminAddPreOrderModal);
+    }
+
+    const btnAdminPoPickup = document.getElementById('btn-admin-po-pickup');
+    const btnAdminPoCourier = document.getElementById('btn-admin-po-courier');
+    const btnAdminPoPayPaid = document.getElementById('btn-admin-po-pay-paid');
+    const btnAdminPoPayPickup = document.getElementById('btn-admin-po-pay-pickup');
+    const inpAdminPoQty = document.getElementById('admin-po-qty');
+
+    if (btnAdminPoPickup) {
+      btnAdminPoPickup.addEventListener('click', () => {
+        state.adminPoDelivery = 'PICKUP';
+        refreshAdminAddPreOrderModalUI();
+      });
+    }
+    if (btnAdminPoCourier) {
+      btnAdminPoCourier.addEventListener('click', () => {
+        state.adminPoDelivery = 'COURIER';
+        state.adminPoPaymentType = 'PAID';
+        refreshAdminAddPreOrderModalUI();
+      });
+    }
+    if (btnAdminPoPayPaid) {
+      btnAdminPoPayPaid.addEventListener('click', () => {
+        state.adminPoPaymentType = 'PAID';
+        refreshAdminAddPreOrderModalUI();
+      });
+    }
+    if (btnAdminPoPayPickup) {
+      btnAdminPoPayPickup.addEventListener('click', () => {
+        if (state.adminPoDelivery === 'COURIER') return;
+        state.adminPoPaymentType = 'PAY_ON_PICKUP';
+        refreshAdminAddPreOrderModalUI();
+      });
+    }
+    if (inpAdminPoQty) {
+      inpAdminPoQty.addEventListener('input', refreshAdminAddPreOrderModalUI);
+    }
+
+    const formAdminAddPo = document.getElementById('form-admin-add-preorder');
+    if (formAdminAddPo) {
+      formAdminAddPo.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const buyerName = (document.getElementById('admin-po-name')?.value || '').trim();
+        const phone = (document.getElementById('admin-po-phone')?.value || '').trim();
+        const copies = document.getElementById('admin-po-qty')?.value || '1';
+        const address = (document.getElementById('admin-po-address')?.value || '').trim();
+        const pincode = (document.getElementById('admin-po-pincode')?.value || '').trim();
+        const notes = (document.getElementById('admin-po-notes')?.value || '').trim();
+
+        try {
+          const result = CS_Store.addPublicPreOrder({
+            eventKey: state.eventKey,
+            buyerName,
+            phone,
+            copies,
+            deliveryMethod: state.adminPoDelivery || 'PICKUP',
+            address,
+            pincode,
+            paymentType: state.adminPoDelivery === 'COURIER' ? 'PAID' : (state.adminPoPaymentType || 'PAY_ON_PICKUP'),
+            notes,
+            source: 'ADMIN_MANUAL',
+            bypassClosedCheck: true
+          });
+
+          const modal = document.getElementById('modal-admin-add-preorder');
+          if (modal) modal.classList.add('hidden');
+          formAdminAddPo.reset();
+          CS_Audio.handshakeSuccess();
+          showToast(`Pre-Order Added! Token ID: ${result.preOrder.token}`, 'success');
+          renderAdminDashboard();
+        } catch (err) {
+          CS_Audio.alertWarning();
+          showToast(err.message || 'Could not add pre-order', 'error');
+        }
+      });
+    }
+
     // Search transactions in register
     document.getElementById('admin-search-txns').addEventListener('input', () => {
       renderAdminTransactionsRegister();
@@ -4114,11 +4203,12 @@
     document.getElementById('kpi-preorder-ratio').textContent = `${metrics.fulfilledPreOrders} / ${metrics.fulfilledPreOrders + metrics.pendingPreOrders}`;
     document.getElementById('kpi-preorder-sub').textContent = `${metrics.fulfilledPreOrders} Delivered • ${metrics.pendingPreOrders} Pending`;
 
-    // Micro-Donations KPI (Section 1.1)
+    // Micro-Donations KPI (Section 1.1 — exclude voided/cancelled donations)
     const kpiDonations = document.getElementById('kpi-donations-total');
     const kpiDonationsSub = document.getElementById('kpi-donations-sub');
     const totalDonations = metrics.totalDonations || 0;
-    const donCount = (event.donations || []).length;
+    const isDonVoidedFn = (d) => (typeof CS_Store.isDonationVoided === 'function' ? CS_Store.isDonationVoided(event, d) : !!d.voided);
+    const donCount = (event.donations || []).filter(d => !isDonVoidedFn(d)).length;
     if (kpiDonations) kpiDonations.textContent = `₹${totalDonations.toLocaleString('en-IN')}`;
     if (kpiDonationsSub) kpiDonationsSub.textContent = `${donCount} ${donCount === 1 ? 'donation' : 'donations'} • Discretionary & waived change`;
 
@@ -4229,8 +4319,10 @@
       donations = donations.filter(d => d.timestamp && d.timestamp.slice(0, 10) === targetDate);
     }
 
+    const isDonVoidedFn = (d) => (typeof CS_Store.isDonationVoided === 'function' ? CS_Store.isDonationVoided(event, d) : !!d.voided);
+    const activeDonCount = donations.filter(d => !isDonVoidedFn(d)).length;
     if (countPill) {
-      countPill.textContent = `${donations.length} ${donations.length === 1 ? 'Donation' : 'Donations'}`;
+      countPill.textContent = `${activeDonCount} ${activeDonCount === 1 ? 'Donation' : 'Donations'}`;
     }
 
     tbody.innerHTML = '';
@@ -4241,18 +4333,187 @@
 
     donations.forEach(d => {
       const tr = document.createElement('tr');
+      const isVoided = isDonVoidedFn(d);
+      if (isVoided) tr.style.opacity = '0.5';
       const timeStr = d.timestamp ? new Date(d.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
       tr.innerHTML = `
         <td><code style="font-size: 0.78rem;">${d.donation_id || d.id || '—'}</code></td>
         <td>${timeStr}</td>
         <td><strong>${d.counter_name || d.counter_id}</strong></td>
         <td>${d.donor_name || 'Anonymous'}${d.donor_phone ? ' (' + d.donor_phone + ')' : ''}</td>
-        <td><strong style="color: #DB2777; font-size: 0.95rem;">₹${(d.amount || 0).toLocaleString('en-IN')}</strong></td>
-        <td><span class="stock-pill" style="font-size: 0.72rem;">${d.payment_mode || 'CASH'}</span></td>
+        <td><strong style="color: ${isVoided ? '#EF4444' : '#DB2777'}; font-size: 0.95rem; ${isVoided ? 'text-decoration: line-through;' : ''}">₹${(d.amount || 0).toLocaleString('en-IN')}</strong></td>
+        <td><span class="stock-pill" style="font-size: 0.72rem; ${isVoided ? 'background: rgba(239,68,68,0.12); color: #EF4444;' : ''}">${isVoided ? 'CANCELLED' : (d.payment_mode || 'CASH')}</span></td>
         <td style="font-size: 0.8rem; color: var(--text-secondary);">${d.notes || (d.linked_sale_id ? 'Linked: ' + d.linked_sale_id : 'Discretionary contribution')}</td>
       `;
       tbody.appendChild(tr);
     });
+  }
+
+  function exportPreOrdersExcel() {
+    const event = CS_Store.getEvent(state.eventKey);
+    if (!event) return;
+
+    const preOrders = typeof CS_Store.getSortedPreOrders === 'function'
+      ? CS_Store.getSortedPreOrders(event)
+      : (event.preOrders || []);
+
+    if (preOrders.length === 0) {
+      showToast('No pre-orders available to export.', 'warning');
+      return;
+    }
+
+    const counters = event.counters || [];
+    const rows = preOrders.map(p => {
+      const isCourier = (p.deliveryMethod || '').toUpperCase() === 'COURIER';
+      const unitPrice = Number(p.unitPrice || event.unitPrice || 100);
+      const copies = Number(p.copies || 0);
+      const courierFee = isCourier ? Number(p.courierCharge || 0) : 0;
+      const totalAmt = Number(p.totalAmount || (copies * unitPrice + courierFee));
+      const cObj = p.fulfilledByCounter ? counters.find(c => c.id === p.fulfilledByCounter) : null;
+      const fulfilledCounter = p.fulfilledByCounterName || (cObj ? cObj.name : (p.fulfilledByCounter || ''));
+
+      return {
+        'Token ID': String(p.token || ''),
+        'Customer Name': String(p.buyerName || ''),
+        'WhatsApp Number': String(p.phone || ''),
+        'Delivery Type': isCourier ? 'Courier Delivery' : 'Counter Pickup',
+        'Address': String(p.address || ''),
+        'PIN Code': String(p.pincode || ''),
+        'Quantity': copies,
+        'Unit Price (INR)': unitPrice,
+        'Courier Charge (INR)': courierFee,
+        'Total Amount (INR)': totalAmt,
+        'Payment Type': p.paymentType === 'PAID' ? 'Paid via UPI' : 'Pay on Pickup',
+        'Status': p.status === 'FULFILLED' ? 'DELIVERED' : (p.status || 'PENDING'),
+        'Created At': String(p.createdAt || ''),
+        'Fulfilled At': String(p.fulfilledAt || ''),
+        'Fulfilled Counter': String(fulfilledCounter),
+        'Source': String(p.source || 'PUBLIC_WHATSAPP_LINK'),
+        'Notes': String(p.notes || '')
+      };
+    });
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+
+    // Prefer true .xlsx binary workbook when SheetJS is loaded
+    if (typeof window.XLSX !== 'undefined' && window.XLSX.utils && typeof window.XLSX.writeFile === 'function') {
+      try {
+        const ws = window.XLSX.utils.json_to_sheet(rows);
+        ws['!cols'] = [
+          { wch: 15 }, { wch: 22 }, { wch: 15 }, { wch: 17 },
+          { wch: 34 }, { wch: 10 }, { wch: 10 }, { wch: 15 },
+          { wch: 18 }, { wch: 17 }, { wch: 15 }, { wch: 12 },
+          { wch: 22 }, { wch: 22 }, { wch: 18 }, { wch: 20 }, { wch: 28 }
+        ];
+        const wb = window.XLSX.utils.book_new();
+        window.XLSX.utils.book_append_sheet(wb, ws, 'Pre-Orders');
+        window.XLSX.writeFile(wb, `CounterSync-${state.eventKey}-PreOrders-${dateTag}.xlsx`);
+        CS_Audio.handshakeSuccess();
+        showToast(`Downloaded Excel (.xlsx) with ${rows.length} pre-orders!`, 'success');
+        return;
+      } catch (err) {
+        console.warn('[CounterSync Excel] XLSX fallback to SpreadsheetML:', err);
+      }
+    }
+
+    // Built-in offline Excel XML (SpreadsheetML .xls) fallback
+    const escXml = (s) => String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+    const headers = Object.keys(rows[0]);
+    const headerXml = '<Row>' + headers.map(h => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${escXml(h)}</Data></Cell>`).join('') + '</Row>';
+    const bodyXml = rows.map(row => {
+      const cells = headers.map(h => {
+        const val = row[h];
+        const isNum = typeof val === 'number' && !isNaN(val);
+        return `<Cell><Data ss:Type="${isNum ? 'Number' : 'String'}">${escXml(val)}</Data></Cell>`;
+      }).join('');
+      return `<Row>${cells}</Row>`;
+    }).join('');
+
+    const xml = `<?xml version="1.0"?>\n<?mso-application progid="Excel.Sheet"?>\n` +
+      `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">\n` +
+      `<Styles><Style ss:ID="hdr"><Font ss:Bold="1"/></Style></Styles>\n` +
+      `<Worksheet ss:Name="Pre-Orders"><Table>${headerXml}${bodyXml}</Table></Worksheet>\n</Workbook>`;
+
+    const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `CounterSync-${state.eventKey}-PreOrders-${dateTag}.xls`;
+    a.click();
+    URL.revokeObjectURL(url);
+    CS_Audio.handshakeSuccess();
+    showToast(`Downloaded Excel (.xls) with ${rows.length} pre-orders!`, 'success');
+  }
+
+  function refreshAdminAddPreOrderModalUI() {
+    const event = CS_Store.getEvent(state.eventKey);
+    if (!event) return;
+
+    const isCourier = state.adminPoDelivery === 'COURIER';
+    const payType = isCourier ? 'PAID' : (state.adminPoPaymentType || 'PAY_ON_PICKUP');
+    state.adminPoPaymentType = payType;
+
+    const btnPickup = document.getElementById('btn-admin-po-pickup');
+    const btnCourier = document.getElementById('btn-admin-po-courier');
+    const btnPayPaid = document.getElementById('btn-admin-po-pay-paid');
+    const btnPayPickup = document.getElementById('btn-admin-po-pay-pickup');
+    const courierFields = document.getElementById('admin-po-courier-fields');
+    const addrInput = document.getElementById('admin-po-address');
+    const pinInput = document.getElementById('admin-po-pincode');
+    const courierLbl = document.getElementById('admin-po-courier-btn-label');
+
+    if (btnPickup) btnPickup.classList.toggle('active', !isCourier);
+    if (btnCourier) btnCourier.classList.toggle('active', isCourier);
+    if (courierFields) courierFields.classList.toggle('hidden', !isCourier);
+    if (addrInput) addrInput.required = isCourier;
+    if (pinInput) pinInput.required = isCourier;
+
+    if (btnPayPaid) btnPayPaid.classList.toggle('active', payType === 'PAID');
+    if (btnPayPickup) {
+      btnPayPickup.classList.toggle('active', payType !== 'PAID');
+      btnPayPickup.classList.toggle('hidden', isCourier);
+    }
+
+    const unitPrice = Number(event.unitPrice) || 100;
+    const configuredCourier = Math.max(0, Number(event.prebookSettings && event.prebookSettings.courierCharge) || 0);
+    if (courierLbl) {
+      courierLbl.textContent = configuredCourier > 0
+        ? `🚚 Courier Delivery (+₹${configuredCourier})`
+        : '🚚 Courier Delivery';
+    }
+
+    const qty = Math.max(1, parseInt(document.getElementById('admin-po-qty')?.value || '1', 10) || 1);
+    const total = qty * unitPrice + (isCourier ? configuredCourier : 0);
+    const totalEl = document.getElementById('admin-po-total-preview');
+    if (totalEl) {
+      totalEl.textContent = isCourier && configuredCourier > 0
+        ? `₹${total.toLocaleString('en-IN')} (incl. ₹${configuredCourier} courier)`
+        : `₹${total.toLocaleString('en-IN')}`;
+    }
+  }
+
+  function openAdminAddPreOrderModal() {
+    const modal = document.getElementById('modal-admin-add-preorder');
+    const form = document.getElementById('form-admin-add-preorder');
+    if (!modal) return;
+    if (form) form.reset();
+
+    const qtyEl = document.getElementById('admin-po-qty');
+    if (qtyEl) qtyEl.value = '1';
+
+    state.adminPoDelivery = 'PICKUP';
+    state.adminPoPaymentType = 'PAY_ON_PICKUP';
+    refreshAdminAddPreOrderModalUI();
+
+    modal.classList.remove('hidden');
+    const nameEl = document.getElementById('admin-po-name');
+    if (nameEl) setTimeout(() => nameEl.focus(), 60);
   }
 
   function renderAdminTransfersAudit() {

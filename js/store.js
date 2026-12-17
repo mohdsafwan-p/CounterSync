@@ -1566,12 +1566,12 @@ class CounterSyncStore {
     return token;
   }
 
-  addPublicPreOrder({ eventKey, buyerName, phone, copies, deliveryMethod, address, pincode, paymentType, preferredToken, notes }) {
+  addPublicPreOrder({ eventKey, buyerName, phone, copies, deliveryMethod, address, pincode, paymentType, preferredToken, notes, source = "PUBLIC_WHATSAPP_LINK", bypassClosedCheck = false }) {
     const cleanKey = String(eventKey || "").toUpperCase().trim();
     const data = this.getData();
     const event = data.events ? data.events[cleanKey] : null;
     if (!event) throw new Error("Event not found");
-    if (event.prebookSettings && event.prebookSettings.enabled === false) {
+    if (!bypassClosedCheck && event.prebookSettings && event.prebookSettings.enabled === false) {
       throw new Error("Public pre-order booking is currently closed by the organizer.");
     }
 
@@ -1581,7 +1581,7 @@ class CounterSyncStore {
     const method = (deliveryMethod || "PICKUP").toUpperCase() === "COURIER" ? "COURIER" : "PICKUP";
     const cleanAddress = String(address || "").trim();
     const cleanPin = String(pincode || "").replace(/\D/g, "");
-    // Courier Delivery requires Pay Now via UPI (no Pay on Pickup)
+    // Courier Delivery requires Prepaid / Paid via UPI (no Pay on Pickup)
     const payType = method === "COURIER"
       ? "PAID"
       : ((paymentType || "PAY_ON_PICKUP").toUpperCase() === "PAID" ? "PAID" : "PAY_ON_PICKUP");
@@ -1607,6 +1607,10 @@ class CounterSyncStore {
     const totalAmount = bookSubtotal + courierCharge;
     const nowIso = new Date().toISOString();
 
+    const defaultNote = method === "COURIER"
+      ? `Courier (+₹${courierCharge}): ${cleanAddress} (${cleanPin})`
+      : (source === "ADMIN_MANUAL" ? "Added manually via Admin Dashboard" : "Public WhatsApp Booking");
+
     const preOrder = {
       token,
       eventKey: cleanKey,
@@ -1626,18 +1630,26 @@ class CounterSyncStore {
       createdAt: nowIso,
       fulfilledAt: null,
       fulfilledByCounter: null,
-      source: "PUBLIC_WHATSAPP_LINK",
-      notes: notes ? String(notes).trim() : (method === "COURIER" ? `Courier (+₹${courierCharge}): ${cleanAddress} (${cleanPin})` : "Public WhatsApp Booking")
+      source: source || "PUBLIC_WHATSAPP_LINK",
+      notes: notes ? String(notes).trim() : defaultNote
     };
 
     event.preOrders.unshift(preOrder);
 
-    // Save locally without calling syncEventToCloud over the whole event doc (cloud uses atomic arrayUnion)
-    try {
-      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
-      this._broadcast('SYNC', { timestamp: Date.now() });
-      this._notifySubscribers('LOCAL_SAVE', null);
-    } catch (e) {}
+    if (bypassClosedCheck || source === "ADMIN_MANUAL") {
+      // Admin-initiated pre-orders save & sync immediately to Firestore
+      this.saveData(data);
+      if (typeof window !== "undefined" && window.CS_Firebase && window.CS_Firebase.isReady && typeof window.CS_Firebase.syncEventToCloud === "function") {
+        window.CS_Firebase.syncEventToCloud(cleanKey, event);
+      }
+    } else {
+      // Public booking saves locally without overwriting event doc (cloud uses atomic arrayUnion)
+      try {
+        localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
+        this._broadcast('SYNC', { timestamp: Date.now() });
+        this._notifySubscribers('LOCAL_SAVE', null);
+      } catch (e) {}
+    }
 
     return { preOrder, event };
   }
@@ -1729,6 +1741,17 @@ class CounterSyncStore {
     return rec;
   }
 
+  isDonationVoided(event, d) {
+    if (!d) return true;
+    if (d.voided) return true;
+    const txns = (event && event.transactions) || [];
+    return txns.some(t => t.voided && (
+      (d.linked_sale_id && (t.id === d.linked_sale_id || t.sale_id === d.linked_sale_id)) ||
+      (d.donation_id && t.sale_id === d.donation_id) ||
+      (d.counter_id === t.counterId && d.timestamp && t.timestamp === d.timestamp && Number(d.amount) === Number(t.donationAmount || t.totalAmount || 0))
+    ));
+  }
+
   // --- Transaction Voiding ---
   voidTransaction({ eventKey, transactionId, pin, voidReason, voidedBy }) {
     const data = this.getData();
@@ -1748,13 +1771,28 @@ class CounterSyncStore {
 
     // Automatically restore physical stock to counter
     if (counter) {
-      counter.currentStock += txn.copies;
+      counter.currentStock += (txn.copies || 0);
     }
 
     txn.voided = true;
     txn.voidReason = voidReason || "Mistyped / Operator Cancellation";
     txn.voidedAt = new Date().toISOString();
     txn.voidedBy = voidedBy || "Authorized Staff";
+
+    // Also void any matching entry in event.donations (standalone donations or change waived on sales)
+    if (Array.isArray(event.donations)) {
+      event.donations.forEach(d => {
+        const matchesSaleId = d.linked_sale_id && (d.linked_sale_id === txn.id || d.linked_sale_id === txn.sale_id);
+        const matchesDonationId = txn.sale_id && d.donation_id && d.donation_id === txn.sale_id;
+        const matchesExactTs = d.counter_id === txn.counterId && d.timestamp && d.timestamp === txn.timestamp && Number(d.amount) === Number(txn.donationAmount || txn.totalAmount || 0);
+        if (matchesSaleId || matchesDonationId || matchesExactTs) {
+          d.voided = true;
+          d.voidedAt = txn.voidedAt;
+          d.voidReason = txn.voidReason;
+          d.voidedBy = txn.voidedBy;
+        }
+      });
+    }
 
     // If this transaction was linked to a pre-order, restore pre-order to normal PENDING state!
     if (txn.type === "PREORDER_FULFILLMENT" || txn.preOrderToken) {
@@ -1879,8 +1917,12 @@ class CounterSyncStore {
 
     const grossRevenue = cashTotal + upiTotal;
 
-    // Micro-Donations calculation
-    const allDonations = event.donations || [];
+    // Micro-Donations calculation (exclude voided/cancelled donations)
+    let allDonations = (event.donations || []).filter(d => !this.isDonationVoided(event, d));
+    if (filterDate && filterDate !== "ALL") {
+      const targetDate = filterDate === "TODAY" ? new Date().toISOString().slice(0, 10) : filterDate;
+      allDonations = allDonations.filter(d => d.timestamp && d.timestamp.slice(0, 10) === targetDate);
+    }
     const totalDonations = allDonations.reduce((sum, d) => sum + (d.amount || 0), 0);
 
     // Pre-orders summary
